@@ -1,0 +1,21 @@
+{
+  "name": "cody",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A coding assistant based on pi",
+  "type": "module",
+  "keywords": ["pi-package"],
+  "files": [],
+  "pi": {
+    "extensions": [],
+    "skills": [],
+    "prompts": [],
+    "themes": []
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.5.2"
+  }
+}
