@@ -5,6 +5,12 @@
   "description": "A coding assistant based on pi",
   "type": "module",
   "keywords": ["pi-package"],
+  "workspaces": ["packages/*"],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test packages/cody-core/test/*.test.ts",
+    "check": "npm run typecheck && npm test"
+  },
   "files": [],
   "pi": {
     "extensions": [],
@@ -13,9 +19,11 @@
     "themes": []
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*"
+    "@earendil-works/pi-coding-agent": "^1.5.2"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.5.2"
+    "@earendil-works/pi-coding-agent": "1.5.2",
+    "@types/node": "24.19.2",
+    "typescript": "7.0.2"
   }
 }
