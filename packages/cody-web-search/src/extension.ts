@@ -2,6 +2,7 @@ import { defineExtension } from "cody-core";
 import { Type } from "typebox";
 import { Config } from "./config.ts";
 import { formatOutput } from "./output.ts";
+import { webSearchRenderers } from "./rendering.ts";
 import { search } from "./search.ts";
 
 export default defineExtension({
@@ -11,6 +12,7 @@ export default defineExtension({
     pi.registerTool({
       name: "web_search",
       label: "Web search",
+      ...webSearchRenderers,
       description:
         "Search the web for research findings with numbered native URL citations and sources. Returns evidence for you to assess and synthesize, not a final user answer. Send a self-contained query; no conversation or local files are shared. Discovered URLs alone are not cited evidence. Incomplete or unsuccessful research is explicitly flagged.",
       parameters: Type.Object(
