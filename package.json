@@ -4,16 +4,25 @@
   "private": true,
   "description": "A coding assistant based on pi",
   "type": "module",
-  "keywords": ["pi-package"],
-  "workspaces": ["packages/*"],
+  "keywords": [
+    "pi-package"
+  ],
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
+    "format": "prettier --write \"packages/**/*.ts\"",
+    "format:check": "prettier --check \"packages/**/*.ts\"",
     "typecheck": "tsc --noEmit",
     "test": "node --test packages/*/test/*.test.ts",
     "check": "npm run typecheck && npm test"
   },
   "files": [],
   "pi": {
-    "extensions": ["./packages/cody-statusline/src/extension.ts"],
+    "extensions": [
+      "./packages/cody-statusline/src/extension.ts",
+      "./packages/cody-ui/src/extension.ts"
+    ],
     "skills": [],
     "prompts": [],
     "themes": []
@@ -24,6 +33,7 @@
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.5.2",
     "@types/node": "24.19.2",
+    "prettier": "3.6.2",
     "typescript": "7.0.2"
   }
 }
