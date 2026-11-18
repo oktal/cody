@@ -6,23 +6,40 @@ import { collectSessionData, type SessionDataSource } from "cody-core";
 
 function usage(input: number): Usage {
   return {
-    input, output: 2, cacheRead: 3, cacheWrite: 5, totalTokens: input + 10,
-    cost: { input: 0.25, output: 0.25, cacheRead: 0.25, cacheWrite: 0.25, total: 1 },
+    input,
+    output: 2,
+    cacheRead: 3,
+    cacheWrite: 5,
+    totalTokens: input + 10,
+    cost: {
+      input: 0.25,
+      output: 0.25,
+      cacheRead: 0.25,
+      cacheWrite: 0.25,
+      total: 1,
+    },
   };
 }
 
 function assistant(input: number): AssistantMessage {
   return {
-    role: "assistant", content: [{ type: "text", text: "answer" }],
-    api: "anthropic-messages", provider: "anthropic", model: "test",
-    usage: usage(input), stopReason: "stop", timestamp: 1,
+    role: "assistant",
+    content: [{ type: "text", text: "answer" }],
+    api: "anthropic-messages",
+    provider: "anthropic",
+    model: "test",
+    usage: usage(input),
+    stopReason: "stop",
+    timestamp: 1,
   };
 }
 
 function context(manager: SessionManager): SessionDataSource {
   return {
-    cwd: "/project/subdir", sessionManager: manager,
-    model: undefined, getContextUsage: () => undefined,
+    cwd: "/project/subdir",
+    sessionManager: manager,
+    model: undefined,
+    getContextUsage: () => undefined,
   };
 }
 
@@ -34,17 +51,31 @@ test("counts every recorded usage source across branches while selecting active 
   manager.appendMessage(assistant(30));
   manager.appendUsage("cache_warm", "anthropic", "test", usage(40));
   manager.appendCompaction("summary", first, 1000, undefined, false, usage(50));
-  manager.branchWithSummary(first, "branch summary", undefined, false, usage(60));
+  manager.branchWithSummary(
+    first,
+    "branch summary",
+    undefined,
+    false,
+    usage(60),
+  );
   manager.appendMessage({
-    role: "toolResult", toolCallId: "call", toolName: "test", content: [],
-    isError: false, timestamp: 2, usage: usage(70),
+    role: "toolResult",
+    toolCallId: "call",
+    toolName: "test",
+    content: [],
+    isError: false,
+    timestamp: 2,
+    usage: usage(70),
   });
   const data = collectSessionData(context(manager), "high", "main");
   assert.equal(data.cost.total_cost_usd, 7);
   assert.equal(data.context_window.total_input_tokens, 280 + 7 * 8);
   assert.equal(data.context_window.total_output_tokens, 14);
   assert.deepEqual(data.context_window.current_usage, {
-    input_tokens: 10, output_tokens: 2, cache_creation_input_tokens: 5, cache_read_input_tokens: 3,
+    input_tokens: 10,
+    output_tokens: 2,
+    cache_creation_input_tokens: 5,
+    cache_read_input_tokens: 3,
   });
   assert.equal(data.context_window.used_percentage, null);
   assert.equal(data.context_window.remaining_percentage, null);
@@ -62,7 +93,11 @@ test("keeps unknown measurements distinct from zero and snapshots independent", 
   assert.equal("transcript_path" in empty, false);
   manager.appendSessionInfo("Named");
   manager.appendMessage(assistant(4));
-  ctx.getContextUsage = () => ({ tokens: 0, contextWindow: 200000, percent: 0 });
+  ctx.getContextUsage = () => ({
+    tokens: 0,
+    contextWindow: 200000,
+    percent: 0,
+  });
   const next = collectSessionData(ctx, "max", "detached");
   assert.equal(next.context_window.used_percentage, 0);
   assert.equal(next.context_window.remaining_percentage, 100);

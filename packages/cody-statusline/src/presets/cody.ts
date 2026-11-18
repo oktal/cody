@@ -22,7 +22,9 @@ function contextBar(percentage: number | null): string {
     return `${style.dim(icons.unknown)} ${emptyBlock("░".repeat(BAR_WIDTH))} ${style.dim("--%")}`;
   }
   const percent = Math.round(percentage);
-  const filled = Math.round(Math.max(0, Math.min(100, percentage)) * BAR_WIDTH / 100);
+  const filled = Math.round(
+    (Math.max(0, Math.min(100, percentage)) * BAR_WIDTH) / 100,
+  );
   let bar = "";
   for (let i = 0; i < BAR_WIDTH; i++) {
     if (i >= filled) {
@@ -35,8 +37,16 @@ function contextBar(percentage: number | null): string {
     const b = position <= 0.5 ? 80 - 160 * position : 40 * (position - 0.5);
     bar += style.rgb(Math.round(r), Math.round(g), Math.round(b))("█");
   }
-  const icon = percent >= 90 ? icons.critical : percent >= 70 ? icons.high : percent >= 20 ? icons.active : icons.normal;
-  const color = percent >= 90 ? style.red : percent >= 70 ? style.yellow : style.green;
+  const icon =
+    percent >= 90
+      ? icons.critical
+      : percent >= 70
+        ? icons.high
+        : percent >= 20
+          ? icons.active
+          : icons.normal;
+  const color =
+    percent >= 90 ? style.red : percent >= 70 ? style.yellow : style.green;
   return `${color(icon)} ${bar} ${color(`${percent}%`)}`;
 }
 
@@ -45,8 +55,11 @@ export default function cody(session: SessionData): string {
   const { workspace, context_window, cost, model } = session;
   const project = basename(workspace.project_dir) || workspace.project_dir;
   const branch = workspace.git_branch;
-  const location = style.bold.yellow(`${icons.project} ${project}`) +
-    (branch === null ? "" : ` ${style.bold.cyan(`${icons.branch} (${branch})`)}`);
+  const location =
+    style.bold.yellow(`${icons.project} ${project}`) +
+    (branch === null
+      ? ""
+      : ` ${style.bold.cyan(`${icons.branch} (${branch})`)}`);
   return [
     location,
     contextBar(context_window.used_percentage),

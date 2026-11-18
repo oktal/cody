@@ -57,7 +57,10 @@ export type SessionData = Readonly<{
 }>;
 
 /** Public Pi data access needed to build a snapshot; no UI or mutation APIs. */
-export type SessionDataSource = Pick<ExtensionContext, "cwd" | "sessionManager" | "model" | "getContextUsage">;
+export type SessionDataSource = Pick<
+  ExtensionContext,
+  "cwd" | "sessionManager" | "model" | "getContextUsage"
+>;
 
 /** Collect a snapshot after session changes, not on every terminal repaint. */
 export function collectSessionData(
@@ -71,10 +74,17 @@ export function collectSessionData(
   let cost = 0;
   for (const entry of manager.getEntries()) {
     let usage: Usage | undefined;
-    if (entry.type === "usage" || entry.type === "compaction" || entry.type === "branch_summary") {
+    if (
+      entry.type === "usage" ||
+      entry.type === "compaction" ||
+      entry.type === "branch_summary"
+    ) {
       usage = entry.usage;
-    } else if (entry.type === "message" &&
-      (entry.message.role === "assistant" || entry.message.role === "toolResult")) {
+    } else if (
+      entry.type === "message" &&
+      (entry.message.role === "assistant" ||
+        entry.message.role === "toolResult")
+    ) {
       usage = entry.message.usage;
     }
     if (usage) {
@@ -110,9 +120,15 @@ export function collectSessionData(
     session_id: manager.getSessionId(),
     ...(name === undefined ? {} : { session_name: name }),
     ...(file === undefined ? {} : { transcript_path: file }),
-    ...(model === undefined ? {} : {
-      model: { id: model.id, display_name: model.name, provider: model.provider },
-    }),
+    ...(model === undefined
+      ? {}
+      : {
+          model: {
+            id: model.id,
+            display_name: model.name,
+            provider: model.provider,
+          },
+        }),
     workspace: {
       current_dir: ctx.cwd,
       project_dir: manager.getCwd(),
@@ -122,7 +138,8 @@ export function collectSessionData(
     context_window: {
       total_input_tokens: input,
       total_output_tokens: output,
-      context_window_size: context?.contextWindow ?? model?.contextWindow ?? null,
+      context_window_size:
+        context?.contextWindow ?? model?.contextWindow ?? null,
       used_percentage: percent,
       remaining_percentage: percent === null ? null : 100 - percent,
       current_usage: currentUsage,

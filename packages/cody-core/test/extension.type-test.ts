@@ -44,7 +44,11 @@ factory satisfies ExtensionFactory;
 
 const cody = new Cody({ homeDir: "/tmp/cody-type-check" });
 const configuration = cody.loadConfig("example", schema);
-configuration satisfies Promise<{ enabled: boolean; count: number; label?: string }>;
+configuration satisfies Promise<{
+  enabled: boolean;
+  count: number;
+  label?: string;
+}>;
 // @ts-expect-error Instance loading preserves schema inference.
 configuration satisfies Promise<{ count: string }>;
 // @ts-expect-error Configuration locations belong to the runtime, not individual loads.

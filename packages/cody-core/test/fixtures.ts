@@ -11,7 +11,10 @@ export interface CodyFixture {
   writeRawConfig(text: string): Promise<void>;
 }
 
-export function test(name: string, run: (fixture: CodyFixture) => void | Promise<void>): Promise<void> {
+export function test(
+  name: string,
+  run: (fixture: CodyFixture) => void | Promise<void>,
+): Promise<void> {
   return base(name, async (t) => {
     const homeDir = await mkdtemp(join(tmpdir(), "cody-home-"));
     t.after(() => rm(homeDir, { recursive: true, force: true }));

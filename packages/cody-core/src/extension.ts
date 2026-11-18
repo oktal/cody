@@ -1,4 +1,7 @@
-import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionFactory,
+} from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
 import { Cody } from "./cody.ts";
 
@@ -20,7 +23,9 @@ export interface ExtensionSpec<S extends TSchema> {
  * The home is resolved when the factory is defined; configuration is loaded before each setup.
  * Configuration errors prevent setup from running and propagate to pi's extension loader.
  */
-export function defineExtension<S extends TSchema>(spec: ExtensionSpec<S>): ExtensionFactory {
+export function defineExtension<S extends TSchema>(
+  spec: ExtensionSpec<S>,
+): ExtensionFactory {
   const cody = new Cody();
   return async (pi) => {
     const config = await cody.loadConfig(spec.id, spec.config);
