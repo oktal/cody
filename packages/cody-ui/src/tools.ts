@@ -17,6 +17,7 @@ import { RowLayout } from "./tool-rendering/layout.ts";
 import {
   buildCallRow,
   buildResultRow,
+  isShellTool,
   type RenderContext,
 } from "./tool-rendering/rows.ts";
 
@@ -34,6 +35,7 @@ interface RendererEnvironment {
   getUI(): ExtensionUIContext | undefined;
 }
 interface RowState {
+  repaintScheduled?: boolean;
   result?: Result;
 }
 
@@ -62,7 +64,12 @@ function createToolRenderers(
     let layout = new RowLayout();
     // Pi creates a new slot for context changes. The group index and active theme can change between paints.
     let lastResult:
-      | { result: Result; toolStatus: Status; canHighlight: boolean }
+      | {
+          result: Result;
+          toolStatus: Status;
+          canHighlight: boolean;
+          width: number;
+        }
       | undefined;
     return {
       invalidate() {
@@ -88,7 +95,29 @@ function createToolRenderers(
         if (width <= 0) return [];
         const member = groups.members.get(context.toolCallId);
         const toolStatus = executionStatus(context, member?.status);
-        const row = { name, context, theme, toolStatus, usesGroupPresentation };
+        // One pending repaint per call (shared across both slots). Re-arm only
+        // when rendered; stale rows cannot keep ticking after completion/reload.
+        const animating = isShellTool(name) && toolStatus === "running";
+        if (animating && member && !state.repaintScheduled && getUI()) {
+          state.repaintScheduled = true;
+          setTimeout(() => {
+            state.repaintScheduled = false;
+            if (
+              getUI() &&
+              groups.members.get(member.id) === member &&
+              member.status === "running"
+            )
+              context.invalidate();
+          }, 100).unref();
+        }
+        const row = {
+          name,
+          context,
+          theme,
+          toolStatus,
+          usesGroupPresentation,
+          width: Math.max(1, width - 2 * context.outputPad),
+        };
         if (slot === "call") {
           layout.update(buildCallRow(row, member, !!state.result));
         } else {
@@ -96,9 +125,11 @@ function createToolRenderers(
           if (!result) return [];
           const canHighlight = theme === getUI()?.theme;
           if (
+            animating ||
             lastResult?.result !== result ||
             lastResult.toolStatus !== toolStatus ||
-            lastResult.canHighlight !== canHighlight
+            lastResult.canHighlight !== canHighlight ||
+            lastResult.width !== width
           ) {
             layout.update(
               buildResultRow(
@@ -108,7 +139,7 @@ function createToolRenderers(
                 canHighlight,
               ),
             );
-            lastResult = { result, toolStatus, canHighlight };
+            lastResult = { result, toolStatus, canHighlight, width };
           }
         }
         return layout.render(width, context.outputPad, theme);

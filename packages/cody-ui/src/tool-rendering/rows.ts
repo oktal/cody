@@ -1,5 +1,6 @@
 import { isAbsolute, relative } from "node:path";
 import type { Theme, ToolRenderers } from "@earendil-works/pi-coding-agent";
+import { chainLines, shellChain } from "./shell.ts";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { diffPreview, diffStats } from "../diff.ts";
 import {
@@ -30,6 +31,7 @@ export interface RowPresentation {
   theme: Theme;
   toolStatus: Status;
   usesGroupPresentation: boolean;
+  width: number;
 }
 const actions: Record<string, string> = {
   read: "Read",
@@ -48,7 +50,8 @@ const statusStyle = {
   error: ["error", "failed"],
   incomplete: ["warning", "missing result"],
 } as const;
-const isShellTool = (name: string) => name === "bash" || name === "powershell";
+export const isShellTool = (name: string) =>
+  name === "bash" || name === "powershell";
 
 function pathLabel(path: string, cwd: string, expanded: boolean): string {
   if (expanded) return singleLine(path);
@@ -62,12 +65,10 @@ function pathLabel(path: string, cwd: string, expanded: boolean): string {
   );
 }
 
-function heading({
-  name,
-  context,
-  theme,
-  toolStatus,
-}: RowPresentation): string {
+function heading(
+  { name, context, theme, toolStatus, width }: RowPresentation,
+  inset = 0,
+): string {
   const args = context.args as Record<string, unknown>;
   const path =
     typeof args.path === "string"
@@ -91,7 +92,44 @@ function heading({
   const [color, label] = statusStyle[toolStatus];
   const titleColor =
     color === "accent" || color === "error" ? color : "toolTitle";
-  return `${theme.fg(titleColor, theme.bold(actions[name] ?? name))} ${theme.fg("text", target)}${theme.fg("muted", range)}  ${theme.fg(color, label)}`;
+  let status = theme.fg(color, label);
+  if (isShellTool(name)) {
+    if (toolStatus === "running") {
+      const frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+      status = theme.fg(
+        "accent",
+        `${frames[Math.floor(Date.now() / 100) % frames.length]} running`,
+      );
+    } else if (toolStatus === "success" || toolStatus === "error") {
+      status =
+        toolStatus === "success"
+          ? theme.fg("success", "✓ done")
+          : theme.fg("error", "✗ failed");
+      const ms = context.durationMs;
+      if (ms !== undefined)
+        status += theme.fg(
+          "muted",
+          ` · ${ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`}`,
+        );
+    }
+  }
+  if (name === "bash") {
+    const command = String(args.command ?? "");
+    const parts = shellChain(command);
+    if (parts) {
+      return [
+        theme.fg("toolTitle", theme.bold("Run")) +
+          theme.fg("muted", ` · ${parts.length} commands  `) +
+          status,
+        ...chainLines(
+          parts.map(displayText),
+          context.expanded ? undefined : width - inset,
+          theme,
+        ),
+      ].join("\n");
+    }
+  }
+  return `${theme.fg(titleColor, theme.bold(actions[name] ?? name))} ${theme.fg("text", target)}${theme.fg("muted", range)}  ${status}`;
 }
 
 function expandHint(
@@ -125,7 +163,7 @@ export function buildCallRow(
       content.body.push(expandHint(row, "to expand tools"));
     }
     // When a result arrives its row takes over the command heading.
-    if (isShellTool(name) && !hasResult) content.body.push(heading(row));
+    if (isShellTool(name) && !hasResult) content.body.push(heading(row, 2));
     return content;
   }
   if (
@@ -242,7 +280,11 @@ export function buildResultRow(
   );
   for (const notice of notices)
     body.push(theme.fg(notice.warning ? "warning" : "muted", notice.text));
-  if (context.expanded && context.durationMs !== undefined)
+  if (
+    context.expanded &&
+    !isShellTool(name) &&
+    context.durationMs !== undefined
+  )
     body.push(
       theme.fg("dim", `Took ${(context.durationMs / 1000).toFixed(1)}s`),
     );

@@ -92,6 +92,7 @@ function setup(
       "toolDiffRemoved",
       "toolDiffContext",
       "warning",
+      "success",
       "error",
       "accent",
       "muted",
@@ -475,6 +476,47 @@ test("colored code, wide glyphs and wrapped gutters preserve source within the t
   }
 });
 
+test("Bash chains keep their branches at every width and when expanded", () => {
+  const { render } = setup();
+  const command = `p=$(echo a; echo b); echo "quoted;value" | sort; rm "$p"`;
+  const row = render("bash", { command }, "output", { expanded: false });
+  const text = (width: number) =>
+    stripTerminalSequences(row.render(width).join("\n"));
+  assert.match(text(40), /3 commands  ✓ done/);
+  assert.match(text(40), /├─ p=\$\(echo a; echo b\)/);
+  assert.match(text(40), /├─ echo "quoted;value" \| sort/);
+  assert.match(text(40), /└─ rm/);
+  assert.match(text(372), /3 commands  ✓ done/);
+  assert.match(text(372), /└─ rm/);
+  assert.match(text(40), /3 commands/);
+  for (const isError of [false, true]) {
+    const expanded = stripTerminalSequences(
+      render("bash", { command, timeout: 10 }, "recorded output", {
+        expanded: true,
+        isError,
+      })
+        .render(120)
+        .join("\n"),
+    );
+    assert.match(expanded, /├─ p=\$\(echo a; echo b\)/);
+    assert.match(expanded, /└─ rm "\$p"/);
+    assert.match(expanded, /timeout=10/);
+    assert.match(expanded, /recorded output/);
+  }
+});
+
+test("a filename brace expansion does not hide a Bash chain", () => {
+  const { render } = setup();
+  const command =
+    "export PATH=/nix/store/3kfmdqn711fqcc2y1qnjssancqf7b36l-nodejs-24.22.2/bin:$PATH; /nix/store/9i8lfjilr10gazmhhhc240l84x5n5r6d-prettier-3.9.10/bin/prettier --write packages/cody-ui/src/tool-rendering/{rows,shell}.ts packages/cody-ui/src/tools.ts packages/cody-ui/test/tools.test.ts; node --test packages/cody-ui/test/*.test.ts |tail -8; node_modules/.bin/tsc --noEmit | grep '^packages'";
+  const text = stripTerminalSequences(
+    render("bash", { command }, "", { expanded: false }).render(160).join("\n"),
+  );
+  assert.match(text, /4 commands  ✓ done/);
+  assert.match(text, /├─ .*prettier .*\{rows,shell\}\.ts/);
+  assert.match(text, /└─ node_modules\/\.bin\/tsc --noEmit \| grep/);
+});
+
 test("collapsed shell calls show each command once before and after completion", () => {
   initTheme("dark", false);
   const { resolve, groups } = setup();
@@ -520,13 +562,22 @@ test("collapsed shell calls show each command once before and after completion",
       assert.ok(!text.includes("HIDDEN_OUTPUT"));
     };
     verifyCommand();
+    groups.start(call.id);
+    row.markExecutionStarted();
+    assert.match(
+      stripTerminalSequences(row.render(60).join("\n")),
+      /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] running/,
+    );
     const result = {
       content: [{ type: "text" as const, text: "HIDDEN_OUTPUT" }],
       isError: false,
     };
     groups.recordFinalResult(call.id, result, { isError: false });
-    row.updateResult(result);
+    row.updateResult({ ...result, durationMs: 1234 });
     verifyCommand();
+    const finished = stripTerminalSequences(row.render(120).join("\n"));
+    assert.match(finished, /✓ done · 1\.2s/);
+    assert.doesNotMatch(finished, /running/);
   }
 });
 
