@@ -11,10 +11,14 @@ const schema = Type.Object({
 const factory: ExtensionFactory = defineExtension({
   id: "example",
   config: schema,
-  async setup(pi, config) {
+  async setup(pi, config, cody) {
     config.enabled satisfies boolean;
     config.count satisfies number;
     config.label satisfies string | undefined;
+    cody satisfies Cody;
+    cody.configDir satisfies string;
+    // @ts-expect-error The injected runtime is typed, not an arbitrary object.
+    cody.missing;
     // @ts-expect-error Schema inference must not widen settings to an untyped value.
     config.count satisfies string;
     // @ts-expect-error Unknown settings are not part of the inferred configuration.

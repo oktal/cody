@@ -8,12 +8,12 @@
   "workspaces": ["packages/*"],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test packages/cody-core/test/*.test.ts",
+    "test": "node --test packages/*/test/*.test.ts",
     "check": "npm run typecheck && npm test"
   },
   "files": [],
   "pi": {
-    "extensions": [],
+    "extensions": ["./packages/cody-statusline/src/extension.ts"],
     "skills": [],
     "prompts": [],
     "themes": []

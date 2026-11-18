@@ -1,0 +1,25 @@
+{
+  "name": "cody-statusline",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "keywords": ["pi-package"],
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    }
+  },
+  "pi": { "extensions": ["./src/extension.ts"] },
+  "engines": { "node": ">=22.19.0" },
+  "dependencies": {
+    "chalk": "^6.0.0",
+    "cody-core": "0.1.0",
+    "jiti": "^2.7.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.5.2",
+    "@earendil-works/pi-tui": "^1.5.2",
+    "typebox": "^1.3.27"
+  }
+}
