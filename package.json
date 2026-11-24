@@ -22,7 +22,8 @@
     "extensions": [
       "./packages/cody-statusline/src/extension.ts",
       "./packages/cody-ui/src/extension.ts",
-      "./packages/cody-web-search/src/extension.ts"
+      "./packages/cody-web-search/src/extension.ts",
+      "./packages/cody-threads/src/extension.ts"
     ],
     "skills": [],
     "prompts": [],
