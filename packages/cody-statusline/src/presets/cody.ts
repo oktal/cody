@@ -17,6 +17,12 @@ const icons = {
   critical: "\uf071",
 };
 
+function formatTokens(tokens: number): string {
+  if (tokens >= 999_950) return `${Number((tokens / 1_000_000).toFixed(1))}M`;
+  if (tokens >= 1_000) return `${Number((tokens / 1_000).toFixed(1))}k`;
+  return String(tokens);
+}
+
 function contextBar(percentage: number | null): string {
   if (percentage === null) {
     return `${style.dim(icons.unknown)} ${emptyBlock("░".repeat(BAR_WIDTH))} ${style.dim("--%")}`;
@@ -62,7 +68,7 @@ export default function cody(session: SessionData): string {
       : ` ${style.bold.cyan(`${icons.branch} (${branch})`)}`);
   return [
     location,
-    contextBar(context_window.used_percentage),
+    `${contextBar(context_window.used_percentage)} ${style.cyan(`↓${formatTokens(context_window.total_input_tokens)} ↑${formatTokens(context_window.total_output_tokens)}`)}`,
     style.yellow(`${icons.cost} $${cost.total_cost_usd.toFixed(2)}`),
     style.magenta(`${icons.model} ${model?.display_name ?? "No model"}`),
   ].join(style.dim(" | "));
