@@ -1,6 +1,5 @@
 import { accessSync, constants } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -14,10 +13,6 @@ import { SessionCollector } from "./collector.ts";
 export default function activityMap(pi: ExtensionAPI): void {
   let dock: MapDock | undefined;
   const collector = new SessionCollector();
-  const binary = resolve(
-    dirname(fileURLToPath(import.meta.url)),
-    "../target/release/cody-activitymap",
-  );
   const dispose = () => {
     dock?.dispose();
     dock = undefined;
@@ -36,6 +31,9 @@ export default function activityMap(pi: ExtensionAPI): void {
     let tui: TUI | undefined;
     const key = "cody-activitymap-prototype-access";
     try {
+      const binary = createRequire(import.meta.url).resolve(
+        "#executables/activitymap",
+      );
       accessSync(binary, constants.X_OK);
       ctx.ui.setWidget(key, (host) => {
         tui = host;

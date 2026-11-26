@@ -1,26 +1,29 @@
 # Cody
 
-Cody is a set of extensions for the [Pi coding agent](https://pi.dev). It customizes the terminal interface and adds agent-facing tools while Pi owns tool execution and conversation management.
+Cody is a terminal coding assistant built on [Pi](https://pi.dev). Ask it to trace a bug, explain unfamiliar code, or make a change in your repository. The conversation stays readable while it works: related tool calls are grouped, shell commands stay visible, and you can expand the output or inspect an edit before moving on.
 
-Cody groups consecutive tool calls to keep the conversation readable. Shell commands stay visible even when their output is collapsed. Expanding a call reveals its output, and edit previews show what changed.
+## Working with Cody
 
-The [status line](packages/cody-statusline/README.md) shows the current project, Git branch, model, context usage, and estimated cost.
+- **Follow a session.** The [status line](packages/cody-statusline/README.md) shows your branch, model, and remaining context. Open the optional [activity map](packages/cody-activitymap/README.md) with `/activity-map` to see recent file reads, commands, and searches.
+- **Check a source.** Ask Cody to [search the web](packages/cody-web-search/README.md) when a question depends on current documentation. Search results include citations so you can check the answer yourself.
+- **Explore a side question.** In Herdr, `/thread` opens a [separate conversation](packages/cody-threads/README.md) in a new tab. Start it with the full history or a short recap, and leave the original session unchanged.
 
-[Web search](packages/cody-web-search/README.md) gives the agent research findings and cited sources using the OpenAI TypeScript SDK and Pi's existing Codex login.
+## Get started
 
-## Try it
+From the repository root, launch Cody with Nix:
 
-With Pi installed, these commands load Cody from the repository root for a single session:
+```sh
+nix run
+```
+
+No separate Pi installation or configuration file is required. Cody uses your existing Pi credentials; if you haven’t signed in, type `/login`. To return to a saved conversation, run `nix run . -- --session /path/to/session.jsonl`.
+
+## Development
+
+`nix develop` provides the packaged `cody` command and the development tools. To run your working copy or check a change:
 
 ```sh
 npm ci
-pi -e .
+./bin/cody
+npm run check
 ```
-
-## Configuration
-
-Cody works without a configuration file. Optional settings live in `~/.config/cody/config/config.json`, or `$XDG_CONFIG_HOME/cody/config/config.json` when `XDG_CONFIG_HOME` points to an absolute path.
-
-Interface settings go under `extensions.ui`, footer settings under `extensions.statusline`, and search settings under `extensions.web-search`. Pi picks up changes on `/reload`.
-
-The [cody-core guide](packages/cody-core/README.md) covers the shared API for extensions that use Cody’s configuration and session data.

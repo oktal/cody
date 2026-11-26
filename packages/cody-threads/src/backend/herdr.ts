@@ -373,9 +373,18 @@ async function preparePiLaunch(
     threadId !== input.parentSessionId && header.cwd === input.cwd,
     "Prepared session identity or working directory does not match",
   );
+  const manifest = JSON.parse(
+    await readFile(join(codyPackageRoot, "package.json"), "utf8"),
+  );
+  check(
+    typeof manifest.bin?.cody === "string",
+    "Cody package has no CLI entry.",
+  );
+  const entry = join(codyPackageRoot, manifest.bin.cody);
+  check((await stat(entry)).isFile(), "The Cody CLI entry is unavailable.");
   return {
     threadId,
-    argv: ["pi", "-ne", "-e", codyPackageRoot, "--session", input.sessionFile],
+    argv: [process.execPath, entry, "--session", input.sessionFile],
   };
 }
 

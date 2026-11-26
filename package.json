@@ -7,17 +7,30 @@
   "keywords": [
     "pi-package"
   ],
+  "imports": {
+    "#executables/activitymap": "./libexec/cody/activitymap"
+  },
   "workspaces": [
     "packages/*"
   ],
   "scripts": {
-    "format": "prettier --write \"packages/**/*.ts\"",
-    "format:check": "prettier --check \"packages/**/*.ts\"",
+    "format": "prettier --write \"packages/**/*.ts\" \"lib/**/*.mjs\" \"test/*.mjs\"",
+    "format:check": "prettier --check \"packages/**/*.ts\" \"lib/**/*.mjs\" \"test/*.mjs\"",
     "typecheck": "tsc --noEmit",
-    "test": "node --test packages/*/test/*.test.ts",
+    "test": "node --test test/*.test.mjs packages/*/test/*.test.ts",
     "check": "npm run typecheck && npm test"
   },
-  "files": [],
+  "bin": {
+    "cody": "bin/cody"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "packages"
+  ],
   "pi": {
     "extensions": [
       "./packages/cody-statusline/src/extension.ts",
@@ -30,11 +43,10 @@
     "prompts": [],
     "themes": []
   },
-  "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.5.2"
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.5.2"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.5.2",
     "@types/node": "24.19.2",
     "prettier": "3.6.2",
     "typescript": "7.0.2"

@@ -42,7 +42,7 @@ writeFileSync(statePath,JSON.stringify(state));
 console.log(JSON.stringify(result));
 `;
 
-test("production factory opens via the in-process Herdr backend without socket config and exposes non-mutating unsupported close", async (t) => {
+test("production factory relaunches the same Cody and Node and refuses an unverified pane close", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "threads-backend-' $(no)-"));
   const prior = {
     PATH: process.env.PATH,
@@ -136,10 +136,8 @@ test("production factory opens via the in-process Herdr backend without socket c
     ),
   );
   assert.deepEqual(launch.slice(launch.indexOf("--") + 1), [
-    "pi",
-    "-ne",
-    "-e",
-    resolve("."),
+    process.execPath,
+    resolve("bin/cody"),
     "--session",
     child.getSessionFile(),
   ]);
@@ -152,13 +150,11 @@ test("production factory opens via the in-process Herdr backend without socket c
     ctx as unknown as ExtensionToolContext,
   );
   assert.equal(closed.isError, true);
-  assert.match(
-    JSON.stringify(closed.content),
-    /Closing threads is not supported yet\. No tab was closed\./,
-  );
-  assert.equal(
-    await readFile(logPath, "utf8"),
-    beforeClose,
-    "unsupported close makes no native calls",
+  assert.match(JSON.stringify(closed.content), /exactly one local pane/);
+  assert.ok((await readFile(logPath, "utf8")).startsWith(beforeClose));
+  assert.doesNotMatch(
+    (await readFile(logPath, "utf8")).slice(beforeClose.length),
+    /pane.close/,
+    "an unverified pane is never closed",
   );
 });

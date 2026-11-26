@@ -1,0 +1,47 @@
+#!/usr/bin/env node
+import { resolve } from "node:path";
+import { version, commitHash, dirty } from "../lib/cody/build-info.mjs";
+import { Cody } from "../lib/cody/cody.mjs";
+
+const help = `Usage: cody [--session FILE]
+
+Start Cody's interactive coding assistant using existing Pi credentials and settings.
+
+  --help, -h       Show help
+  --version, -v    Show build version
+  --session FILE  Open a saved session without starting a turn
+`;
+
+function parseArgs(args) {
+  const options = { session: undefined, help: false, version: false };
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--help" || arg === "-h") options.help = true;
+    else if (arg === "--version" || arg === "-v") options.version = true;
+    else if (arg === "--session") {
+      const file = args[++i];
+      if (!file || file.startsWith("-") || options.session) {
+        throw new Error("--session requires one file path");
+      }
+      options.session = resolve(file);
+    } else throw new Error(`Unknown argument: ${arg}. Use --help.`);
+  }
+  return options;
+}
+
+async function main(args) {
+  const options = parseArgs(args);
+  if (options.help) return void process.stdout.write(help);
+  if (options.version) {
+    const revision = commitHash
+      ? ` (${commitHash}${dirty ? ", dirty" : ""})`
+      : "";
+    return void process.stdout.write(`cody ${version}${revision}\n`);
+  }
+  await new Cody({ session: options.session }).run();
+}
+
+main(process.argv.slice(2)).catch((error) => {
+  process.stderr.write(`cody: ${error.message}\n`);
+  process.exitCode = 1;
+});

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -44,7 +44,7 @@ finally:
 `;
 
 for (const context of ["full", "summary"] as const)
-  test(`real pinned Pi --session restores ${context} context and waits without an initial turn (isolated PTY)`, async (t) => {
+  test(`real Cody --session restores ${context} context and waits without an initial turn (isolated PTY)`, async (t) => {
     const root = await mkdtemp(join(tmpdir(), "thread-pi-launch-"));
     t.after(() => rm(root, { force: true, recursive: true }));
     const sm = SessionManager.create(root, join(root, "sessions"));
@@ -112,23 +112,7 @@ for (const context of ["full", "summary"] as const)
       assert.match(before, /Wait for my next message/);
       assert.doesNotMatch(before, /parent discussion/);
     }
-    const events = join(root, "events.jsonl");
-    const probe = join(root, "probe.ts");
-    await writeFile(
-      probe,
-      `import { appendFileSync } from 'node:fs';
-export default function(pi) {
-  const log = event => appendFileSync(${JSON.stringify(events)}, JSON.stringify(event) + '\\n');
-  pi.on('session_start', (_event, ctx) => log({type: 'ready', messages: ctx.sessionManager.buildSessionProjection().messages}));
-  pi.on('before_agent_start', () => log({type: 'unexpected-turn'}));
-  pi.on('before_provider_request', () => { throw new Error('Network disabled in isolated launch test'); });
-}
-`,
-    );
-    const packageRoot = resolve("node_modules/@earendil-works/pi-coding-agent");
-    const manifest = JSON.parse(
-      await readFile(join(packageRoot, "package.json"), "utf8"),
-    );
+    const entry = process.env.CODY_TEST_CLI ?? resolve("bin/cody");
     const trial = await new Promise<string>((done, reject) => {
       execFile(
         "python3",
@@ -136,17 +120,9 @@ export default function(pi) {
           "-c",
           ptyTrial,
           process.execPath,
-          join(packageRoot, manifest.bin.pi),
-          "--offline",
+          entry,
           "--session",
           prepared.sessionFile,
-          "--no-extensions",
-          "--no-skills",
-          "--no-prompt-templates",
-          "--no-themes",
-          "--no-context-files",
-          "-e",
-          probe,
         ],
         {
           cwd: root,
@@ -155,7 +131,6 @@ export default function(pi) {
           env: {
             ...process.env,
             TERM: "xterm-256color",
-            PI_PACKAGE_DIR: packageRoot,
             PI_CODING_AGENT_DIR: join(root, "pi"),
             XDG_CONFIG_HOME: join(root, "xdg"),
             PI_SKIP_VERSION_CHECK: "1",
@@ -170,15 +145,6 @@ export default function(pi) {
     const observed = JSON.parse(trial);
     assert.equal(observed.recapVisible, true, observed.output);
     assert.equal(observed.aliveWithoutInput, true, observed.output);
-    const records = (await readFile(events, "utf8"))
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    assert.deepEqual(
-      records.map((r) => r.type),
-      ["ready"],
-    );
-    assert.match(JSON.stringify(records[0].messages), /RECAP_VISIBLE_SENTINEL/);
     const after = await readFile(prepared.sessionFile, "utf8");
     assert.ok(
       after.startsWith(before),
