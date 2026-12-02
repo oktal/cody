@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "imports": {
+    "#tui/*": "./src/tui/*.ts"
+  },
   "exports": {
     ".": {
       "types": "./src/index.ts",

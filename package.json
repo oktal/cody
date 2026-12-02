@@ -37,9 +37,10 @@
       "./packages/cody-ui/src/extension.ts",
       "./packages/cody-web-search/src/extension.ts",
       "./packages/cody-threads/src/extension.ts",
-      "./packages/cody-activitymap/pi/extension.ts"
+      "./packages/cody-activitymap/pi/extension.ts",
+      "./packages/cody-flow/src/extension.ts"
     ],
-    "skills": [],
+    "skills": ["./packages/cody-flow/skills/cody-flow-authoring"],
     "prompts": [],
     "themes": []
   },

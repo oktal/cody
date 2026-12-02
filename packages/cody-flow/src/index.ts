@@ -90,6 +90,8 @@ export type Argument =
  * Using one call’s result in multiple places does not create another node for that call.
  */
 export interface TaskNode {
+  /** The declared display name of the invoked task; names need not be unique. */
+  readonly name: string;
   /** Identifies this particular call within the graph. */
   readonly id: string;
   /** Identifies the reusable task definition in this plan. */
@@ -118,6 +120,10 @@ export interface Graph {
  * It retains the context needed to prepare that graph for execution.
  */
 export interface LogicalPlan<Result extends Value> {
+  /** The exact entry source and filename from which this workflow was loaded. */
+  readonly module: WorkflowModule;
+  /** Concrete workflow arguments in parameter order. */
+  readonly inputs: readonly Value[];
   /** The name declared by the workflow definition. */
   readonly name: string;
   /** The task calls, their inputs and dependencies, and the selected output. */
@@ -311,6 +317,7 @@ export function task<Args extends Value[], Result extends Value>(
     context.nodes.push(
       Object.freeze({
         id,
+        name: definition.name,
         taskId: registerDefinition(definition, context),
         arguments: Object.freeze(args),
         dependencies: Object.freeze(dependencies),
@@ -413,11 +420,8 @@ function defineDurableTask(
  */
 function preparePhysicalPlan<Result extends Value>(
   plan: Omit<PhysicalPlan<Result>, "registry" | "module">,
-  module: WorkflowModule | undefined,
+  module: WorkflowModule,
 ): PhysicalPlan<Result> {
-  if (!module) {
-    throw new Error("Preparing a workflow requires its loaded source module");
-  }
   const durableRegistry = createRegistry();
   const definitions = new Map(
     plan.tasks.map((task) => [task.id, task.definition]),
@@ -439,7 +443,7 @@ function preparePhysicalPlan<Result extends Value>(
  * ```ts
  * const double = task("double", (n: number) => n * 2);
  * const quadruple = workflow("quadruple", (n: number) => double(double(n)));
- * const plan = quadruple.build(3);
+ * export default quadruple; // Load this module through WorkflowEngine before building.
  * ```
  */
 export function workflow<Args extends Value[], Result extends Value>(
@@ -449,6 +453,8 @@ export function workflow<Args extends Value[], Result extends Value>(
   const definition: Workflow<Args, Result> = Object.freeze({
     name,
     build(...args: Args): LogicalPlan<Result> {
+      const module = registry.getModule(definition);
+      if (!module) throw new Error("Building a workflow requires its loaded source module");
       args.forEach(validateValue);
       const context: BuildContext = {
         nodes: [],
@@ -467,8 +473,9 @@ export function workflow<Args extends Value[], Result extends Value>(
         });
         const tasks = Object.freeze(context.tasks);
         const inputs = Object.freeze([...args]);
-        const module = registry.getModule(definition);
         return Object.freeze({
+          module,
+          inputs,
           name,
           graph,
           prepare: () =>
