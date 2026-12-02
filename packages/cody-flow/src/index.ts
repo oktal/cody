@@ -1,3 +1,15 @@
+import {
+  createRegistry,
+  defineExtension,
+  defineTask,
+  type Registry,
+} from "@earendil-works/pi-durable";
+import { registry } from "./registry.ts";
+import type { TaskCheckpoint } from "./execution.ts";
+
+export { WorkflowEngine } from "./engine.ts";
+export type { WorkflowEngineOptions, WorkflowSource } from "./engine.ts";
+
 /** Concrete data passed into a workflow or exchanged between its tasks. */
 export type Value = string | number | boolean | null;
 
@@ -102,23 +114,55 @@ export interface Graph {
 }
 
 /**
- * The result of building a workflow for a particular set of inputs.
- * Its graph can be inspected without executing any code from the task bodies.
- * The plan also retains those bodies so each node can be matched to the work it describes.
+ * The task graph produced by one workflow build.
+ * It retains the context needed to prepare that graph for execution.
  */
-export interface Plan<Result extends Value> {
-  /** Name of the workflow that produced this plan. */
+export interface LogicalPlan<Result extends Value> {
+  /** The name declared by the workflow definition. */
   readonly name: string;
-  /** The calls and dependencies available for inspection without running any tasks. */
+  /** The task calls, their inputs and dependencies, and the selected output. */
   readonly graph: Graph;
-  /** Definitions used by this plan, listed once even if called repeatedly. */
-  readonly tasks: readonly {
-    /** The build-local ID used by calls to this definition. */
-    readonly id: string;
-    /** The task to run after a call's arguments are resolved. */
-    readonly definition: TaskDefinition<never, Value>;
-  }[];
-  /** The builder's typed return value; a reference here is not a completed result. */
+  /**
+   * Binds the graph to its executable task definitions.
+   * Returns a physical plan without rebuilding the graph or running tasks.
+   */
+  readonly prepare: () => PhysicalPlan<Result>;
+}
+
+/** The TypeScript module that defines a workflow. */
+export interface WorkflowModule {
+  /** The source text evaluated when the workflow was loaded. */
+  readonly source: string;
+  /** The real or synthetic filename used to resolve imports. */
+  readonly filename: string;
+}
+
+/** A task definition associated with its identifier in a plan. */
+export interface PlannedTask {
+  /** The identifier used by graph nodes to refer to this task. */
+  readonly id: string;
+  /** The task's display name and executable function. */
+  readonly definition: TaskDefinition<never, Value>;
+}
+
+/**
+ * A workflow plan containing the information needed for execution.
+ * The graph is paired with executable tasks, source, and original inputs.
+ */
+export interface PhysicalPlan<Result extends Value> {
+  /** The name declared by the workflow definition. */
+  readonly name: string;
+  /** The task graph selected for execution. */
+  readonly graph: Graph;
+  /** The executable definitions referenced by the graph. */
+  readonly tasks: readonly PlannedTask[];
+  /** The durable task definitions registered by graph node ID. */
+  readonly registry: Registry;
+  /** The source module from which the workflow was loaded. */
+  readonly module: WorkflowModule;
+  /** The concrete inputs supplied when the graph was built. */
+  readonly inputs: readonly Value[];
+  /** The builder's output value or reference to a task result. */
   readonly output: ResultRef<Result> | Result;
 }
 
@@ -133,7 +177,7 @@ export interface Workflow<Args extends Value[], Result extends Value> {
   /**
    * Builds a plan from concrete inputs without running its tasks.
    */
-  readonly build: (...args: Args) => Plan<Result>;
+  readonly build: (...args: Args) => LogicalPlan<Result>;
 }
 
 /**
@@ -291,6 +335,101 @@ function rejectAsyncOutput(output: unknown): void {
 }
 
 /**
+ * Defines the durable work for one graph node.
+ * Returns a task definition that accepts the node's resolved arguments.
+ */
+function defineDurableTask(
+  id: string,
+  definition: TaskDefinition<never, Value>,
+) {
+  const body = definition.body as (...args: Value[]) => Value | Promise<Value>;
+  return defineTask<Value[], TaskCheckpoint, Value>({
+    name: id,
+    version: 1,
+    initial: () => ({ phase: "run", attempted: false }),
+    phases: {
+      run: async (call, runtime, context) => {
+        // A recorded attempt without an accepted outcome must not run again.
+        if (call.state.checkpoint.attempted) {
+          await runtime.commit(
+            () => ({
+              status: "sleeping",
+              checkpoint: { phase: "run", attempted: true },
+              signals: [{ signal: "flow.task.interrupted", key: String(call.id) }],
+            }),
+            context,
+          );
+          return;
+        }
+        await runtime.commit(
+          () => ({
+            status: "running",
+            checkpoint: { phase: "run", attempted: true },
+          }),
+          context,
+        );
+        let result: Value;
+        try {
+          result = await body(...call.input);
+          validateValue(result);
+        } catch (error) {
+          if (context.abortSignal?.aborted) throw error;
+          await runtime.commit(
+            () => ({
+              status: "terminal",
+              outcome: {
+                status: "failed",
+                error: {
+                  message:
+                    error instanceof Error ? error.message : String(error),
+                },
+              },
+            }),
+            context,
+          );
+          return;
+        }
+        await runtime.commit(
+          () => ({
+            status: "terminal",
+            outcome: { status: "completed", result },
+          }),
+          context,
+        );
+      },
+    },
+    abort: async (_call, runtime, context) => {
+      await runtime.commit(
+        () => ({ status: "terminal", outcome: { status: "aborted" } }),
+        context,
+      );
+    },
+  });
+}
+
+/**
+ * Registers durable task definitions for a built graph.
+ * Returns a physical plan containing the registry and workflow source.
+ */
+function preparePhysicalPlan<Result extends Value>(
+  plan: Omit<PhysicalPlan<Result>, "registry" | "module">,
+  module: WorkflowModule | undefined,
+): PhysicalPlan<Result> {
+  if (!module) {
+    throw new Error("Preparing a workflow requires its loaded source module");
+  }
+  const durableRegistry = createRegistry();
+  const definitions = new Map(
+    plan.tasks.map((task) => [task.id, task.definition]),
+  );
+  const tasks = plan.graph.nodes.map((node) =>
+    defineDurableTask(node.id, definitions.get(node.taskId)!),
+  );
+  durableRegistry.install(defineExtension({ name: plan.name, tasks }));
+  return Object.freeze({ ...plan, registry: durableRegistry, module });
+}
+
+/**
  * Defines a reusable recipe for building a task graph. Defining the workflow does
  * not run the recipe; calling `.build()` runs it synchronously with concrete inputs.
  * Every task call made by the recipe appears in the plan. Returning a value or a
@@ -307,9 +446,9 @@ export function workflow<Args extends Value[], Result extends Value>(
   name: string,
   builder: ((...args: Args) => Result | ResultRef<Result>) & FixedArgs<Args>,
 ): Workflow<Args, Result> {
-  return Object.freeze({
+  const definition: Workflow<Args, Result> = Object.freeze({
     name,
-    build(...args: Args): Plan<Result> {
+    build(...args: Args): LogicalPlan<Result> {
       args.forEach(validateValue);
       const context: BuildContext = {
         nodes: [],
@@ -322,18 +461,24 @@ export function workflow<Args extends Value[], Result extends Value>(
         const output = builder(...args);
         rejectAsyncOutput(output);
         const encodedOutput = encodeArgument(output, context);
+        const graph = Object.freeze({
+          nodes: Object.freeze(context.nodes),
+          output: encodedOutput,
+        });
+        const tasks = Object.freeze(context.tasks);
+        const inputs = Object.freeze([...args]);
+        const module = registry.getModule(definition);
         return Object.freeze({
           name,
-          graph: Object.freeze({
-            nodes: Object.freeze(context.nodes),
-            output: encodedOutput,
-          }),
-          tasks: Object.freeze(context.tasks),
-          output,
+          graph,
+          prepare: () =>
+            preparePhysicalPlan({ name, graph, tasks, inputs, output }, module),
         });
       } finally {
         activeBuild = previousBuild;
       }
     },
   });
+  registry.register(definition);
+  return definition;
 }

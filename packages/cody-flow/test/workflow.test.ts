@@ -1,0 +1,56 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { MemoryStorage } from "@earendil-works/pi-durable";
+import assert from "node:assert/strict";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { WorkflowEngine } from "cody-flow";
+
+test(
+  "smoke: load, build, prepare, and execute a workflow",
+  { timeout: 10000 },
+  async () => {
+    const storage = new MemoryStorage();
+    await using engine = new WorkflowEngine({
+      projectRoot: fileURLToPath(new URL("../", import.meta.url)),
+      storage,
+      workflowDirectories: ["test/fixtures"],
+    });
+
+    const workflow = await engine.load({ name: "greeting" });
+    const logicalPlan = workflow.build("Ada");
+    const physicalPlan = logicalPlan.prepare();
+
+    assert.equal(await engine.run(physicalPlan), "Hello, Ada!");
+
+    const tasks = await storage.scanTasks(
+      {},
+      100,
+      undefined,
+      BACKGROUND_CONTEXT,
+    );
+    assert.equal(tasks.items.length, 3);
+    for (const task of tasks.items) {
+      assert.equal(task.state.outcome?.status, "completed");
+      assert.equal(task.owner, undefined);
+    }
+
+    const entries = await storage.scanEntries(
+      { conversationId: tasks.items[0]!.conversationId },
+      100,
+      undefined,
+      BACKGROUND_CONTEXT,
+    );
+    const started = entries.items.find(
+      (entry) => entry.kind === "flow.run.started",
+    );
+    assert.partialDeepStrictEqual(started?.data, {
+      name: "greeting",
+      inputs: ["Ada"],
+      graph: logicalPlan.graph,
+    });
+    const completed = entries.items.find(
+      (entry) => entry.kind === "flow.run.completed",
+    );
+    assert.partialDeepStrictEqual(completed?.data, { output: "Hello, Ada!" });
+  },
+);
