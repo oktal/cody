@@ -9,6 +9,7 @@ import {
   type Task as DurableTask,
   type TaskId,
 } from "@earendil-works/pi-durable";
+import { copyJson } from "@earendil-works/chord/json";
 import { randomUUID } from "node:crypto";
 import type { PhysicalPlan, TaskNode, Value } from "./index.ts";
 
@@ -132,7 +133,7 @@ export class Execution<Result extends Value> implements Disposable {
         init: async (tx, conversationId) => {
           await tx.appendEntry(conversationId, {
             kind: "flow.run.started",
-            data: {
+            data: copyJson({
               runId: this.runId,
               name: plan.name,
               module: { ...plan.module },
@@ -152,7 +153,7 @@ export class Execution<Result extends Value> implements Disposable {
                 name: task.definition.name,
                 version: task.definition.version,
               })),
-            },
+            }),
           });
         },
       },
@@ -219,7 +220,7 @@ export class Execution<Result extends Value> implements Disposable {
       (tx) =>
         tx.appendEntry(this.conversation.id, {
           kind: "flow.run.completed",
-          data: { runId: this.runId, output },
+          data: copyJson({ runId: this.runId, output }),
         }),
       BACKGROUND_CONTEXT,
     );

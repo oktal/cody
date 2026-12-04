@@ -5,6 +5,20 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { WorkflowEngine } from "cody-flow";
 
+test("agent output is a typed dependency; planning never renders the prompt", async () => {
+  await using engine = new WorkflowEngine({
+    projectRoot: fileURLToPath(new URL("../", import.meta.url)),
+    storage: new MemoryStorage(),
+    workflowDirectories: ["test/fixtures"],
+  });
+  const workflow = await engine.load({ name: "review" });
+  const { graph } = workflow.build(["change"]).prepare();
+  const [review, decision] = graph.nodes;
+  assert.deepEqual(review?.arguments, [{ kind: "literal", value: ["change"] }]);
+  assert.deepEqual(decision?.dependencies, [review?.id]);
+  assert.throws(() => workflow.build([Infinity]), /JSON/);
+});
+
 test(
   "smoke: load, build, prepare, and execute a workflow",
   { timeout: 10000 },

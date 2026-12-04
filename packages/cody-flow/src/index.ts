@@ -4,6 +4,8 @@ import {
   defineTask,
   type Registry,
 } from "@earendil-works/pi-durable";
+import { isJsonValue } from "@earendil-works/chord/json";
+import type { Static, TSchema } from "typebox";
 import { registry } from "./registry.ts";
 import type { TaskCheckpoint } from "./execution.ts";
 
@@ -11,7 +13,7 @@ export { WorkflowEngine } from "./engine.ts";
 export type { WorkflowEngineOptions, WorkflowSource } from "./engine.ts";
 
 /** Concrete data passed into a workflow or exchanged between its tasks. */
-export type Value = string | number | boolean | null;
+export type Value = string | number | boolean | null | readonly Value[] | { readonly [key: string]: Value };
 
 declare const resultType: unique symbol;
 
@@ -42,27 +44,61 @@ type FixedArgs<Args extends Value[]> = number extends Args["length"]
   ? never
   : unknown;
 
-/**
- * Describes the work a task performs when given concrete inputs.
- * Calling the same task twice creates two graph nodes that share this definition.
- */
-export interface TaskDefinition<Args extends Value[], Result extends Value> {
-  /** Display name shared by every call to this task; it need not be unique. */
-  readonly name: string;
-  /** Work to perform with resolved arguments. Building the graph does not call it. */
-  readonly body: (...args: Args) => Result | Promise<Result>;
+/** Resources available during one node execution. */
+export interface ExecutionContext {
+  /** Cancellation signal for this execution, when provided. */
+  readonly signal: AbortSignal | undefined;
 }
 
-/**
- * The callable form of a task used to build workflows.
- * Calling it records the arguments and returns a reference to the future result;
- * it does not run the underlying function.
- */
-export interface Task<Args extends Value[], Result extends Value> {
-  /** Records one call and returns a reference to its eventual result. */
-  (...args: Inputs<Args>): ResultRef<Result>;
-  /** The task’s display name and the function that performs its work. */
-  readonly definition: TaskDefinition<Args, Result>;
+/** Reusable work that executes with concrete inputs. */
+export interface NodeDefinition<Args extends Value[], Result extends Value> {
+  /** Display name shared by calls to this definition. */
+  readonly name: string;
+  /** Executes one call with resolved inputs. */
+  execute(context: ExecutionContext, ...inputs: Args): Result | Promise<Result>;
+}
+
+/** A callable that adds a graph node and returns a reference to its eventual result. */
+export type Node<Args extends Value[], Result extends Value> = (...inputs: Inputs<Args>) => ResultRef<Result>;
+
+/** Instructions and return contract of an agent-backed node. */
+export interface AgentOptions<Args extends Value[], S extends TSchema> {
+  /** Instructions shared by calls to this agent. */
+  readonly systemPrompt: string;
+  /** Builds the task message from resolved arguments. */
+  readonly prompt: ((...inputs: Args) => string) & FixedArgs<Args>;
+  /** Schema of the value supplied to downstream nodes. */
+  readonly returns: S;
+}
+
+/** A node definition backed by a TypeScript function. */
+class Function<Args extends Value[], Result extends Value> implements NodeDefinition<Args, Result> {
+  readonly name: string;
+  private readonly body: (...inputs: Args) => Result | Promise<Result>;
+
+  constructor(name: string, body: (...inputs: Args) => Result | Promise<Result>) {
+    this.name = name;
+    this.body = body;
+  }
+
+  execute(_context: ExecutionContext, ...inputs: Args) {
+    return this.body(...inputs);
+  }
+}
+
+/** A node definition backed by a prompted agent. */
+class Agent<Args extends Value[], S extends TSchema> implements NodeDefinition<Args, Static<S> & Value> {
+  readonly name: string;
+  readonly options: AgentOptions<Args, S>;
+
+  constructor(name: string, options: AgentOptions<Args, S>) {
+    this.name = name;
+    this.options = Object.freeze({ ...options });
+  }
+
+  execute(_context: ExecutionContext, ..._inputs: Args): Static<S> & Value {
+    throw new Error(`Agent node '${this.name}' cannot execute yet`);
+  }
 }
 
 /**
@@ -148,7 +184,7 @@ export interface PlannedTask {
   /** The identifier used by graph nodes to refer to this task. */
   readonly id: string;
   /** The task's display name and executable function. */
-  readonly definition: TaskDefinition<never, Value>;
+  readonly definition: NodeDefinition<never, Value>;
 }
 
 /**
@@ -201,7 +237,7 @@ interface BuildContext {
     /** ID assigned when the definition is first used in this build. */
     id: string;
     /** The definition shared by calls with this task ID. */
-    definition: TaskDefinition<never, Value>;
+    definition: NodeDefinition<never, Value>;
   }[];
 }
 
@@ -226,14 +262,7 @@ function requireBuild(): BuildContext {
 }
 
 function validateValue(value: unknown): asserts value is Value {
-  if (
-    value !== null &&
-    typeof value !== "string" &&
-    typeof value !== "boolean" &&
-    !(typeof value === "number" && Number.isFinite(value))
-  ) {
-    throw new TypeError("Expected a string, finite number, boolean, or null");
-  }
+  if (!isJsonValue(value)) throw new TypeError("Expected a concrete JSON value");
 }
 
 function encodeArgument(value: unknown, context: BuildContext): Argument {
@@ -273,7 +302,7 @@ function createReference<Result extends Value>(
 }
 
 function registerDefinition(
-  definition: TaskDefinition<never, Value>,
+  definition: NodeDefinition<never, Value>,
   context: BuildContext,
 ): string {
   const existingId = context.taskIds.get(definition);
@@ -292,20 +321,33 @@ function registerDefinition(
  *
  * @example
  * ```ts
- * const trim = task("trim", (text: string) => text.trim());
- * const length = task("length", (text: string) => text.length);
+ * const trim = fn("trim", (text: string) => text.trim());
+ * const length = fn("length", (text: string) => text.length);
  * const measure = workflow("measure", (text: string) => {
  *   const trimmed = trim(text); // A placeholder, not the trimmed string.
  *   return length(trimmed);     // At execution, length receives the actual string.
  * });
  * ```
  */
-export function task<Args extends Value[], Result extends Value>(
+export function fn<Args extends Value[], Result extends Value>(
   name: string,
   body: ((...args: Args) => Result | Promise<Result>) & FixedArgs<Args>,
-): Task<Args, Result> {
-  const definition = Object.freeze({ name, body });
-  const createNode = (...inputs: Inputs<Args>): ResultRef<Result> => {
+): Node<Args, Result> {
+  return addNode(new Function(name, body));
+}
+
+/** Defines an agent whose prompt is rendered only when its node executes. */
+export function agent<Args extends Value[], S extends TSchema>(
+  name: string,
+  options: AgentOptions<Args, S>,
+): Node<Args, Static<S> & Value> {
+  return addNode(new Agent(name, options));
+}
+
+function addNode<Args extends Value[], Result extends Value>(
+  definition: NodeDefinition<Args, Result>,
+): Node<Args, Result> {
+  return (...inputs) => {
     const context = requireBuild();
     const args = inputs.map((input) => encodeArgument(input, context));
     const dependencies = [
@@ -325,7 +367,6 @@ export function task<Args extends Value[], Result extends Value>(
     );
     return createReference<Result>(context, id);
   };
-  return Object.freeze(Object.assign(createNode, { definition }));
 }
 
 function rejectAsyncOutput(output: unknown): void {
@@ -347,9 +388,8 @@ function rejectAsyncOutput(output: unknown): void {
  */
 function defineDurableTask(
   id: string,
-  definition: TaskDefinition<never, Value>,
+  definition: NodeDefinition<Value[], Value>,
 ) {
-  const body = definition.body as (...args: Value[]) => Value | Promise<Value>;
   return defineTask<Value[], TaskCheckpoint, Value>({
     name: id,
     version: 1,
@@ -377,7 +417,7 @@ function defineDurableTask(
         );
         let result: Value;
         try {
-          result = await body(...call.input);
+          result = await definition.execute({ signal: context.abortSignal }, ...call.input);
           validateValue(result);
         } catch (error) {
           if (context.abortSignal?.aborted) throw error;
@@ -441,7 +481,7 @@ function preparePhysicalPlan<Result extends Value>(
  *
  * @example
  * ```ts
- * const double = task("double", (n: number) => n * 2);
+ * const double = fn("double", (n: number) => n * 2);
  * const quadruple = workflow("quadruple", (n: number) => double(double(n)));
  * export default quadruple; // Load this module through WorkflowEngine before building.
  * ```
