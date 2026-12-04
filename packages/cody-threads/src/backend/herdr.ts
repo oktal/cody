@@ -1,70 +1,31 @@
-import { execFile } from "node:child_process";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  execute,
+  localId,
+  TerminalGet,
+  TerminalList,
+  TerminalRun,
+  TerminalLabel,
+  AppList,
+  TabRename,
+  SpaceSelect,
+  TabSelect,
+  PaneFocus,
+  PaneClose,
+  type CommandRunner,
+  type Terminal,
+  type Topology,
+} from "cody-core/herdr";
+
 import {
   ThreadLaunchNotStartedError,
   type OpenThreadParameters,
   type ThreadApi,
 } from "./index.ts";
 
-export type CommandRunner = (
-  program: string,
-  argv: string[],
-) => Promise<unknown>;
-
-interface HerdrCommand<Args, Result> {
-  readonly args: Args;
-  execute(run: CommandRunner): Promise<Result>;
-}
-
-abstract class NativeCommand<Args, Result>
-  implements HerdrCommand<Args, Result>
-{
-  readonly args: Args;
-
-  constructor(args: Args) {
-    this.args = args;
-  }
-
-  abstract execute(run: CommandRunner): Promise<Result>;
-}
-
-const execute: CommandRunner = (program, argv) =>
-  new Promise((resolve, reject) => {
-    execFile(
-      program,
-      argv,
-      { timeout: 10_000, maxBuffer: 8 * 1024 * 1024, shell: false },
-      (error, stdout) => {
-        if (error) return reject(error);
-        try {
-          resolve(JSON.parse(stdout));
-        } catch (error) {
-          reject(error);
-        }
-      },
-    );
-  });
-
-interface Terminal {
-  address: string;
-  state: string;
-  parent?: string | null;
-  labels: Record<string, string>;
-  status?: { app?: string; state?: string } | null;
-}
-
-interface Topology {
-  spaces: {
-    id: string;
-    machine?: string | null;
-    tabs: {
-      id: string;
-      terminals: { terminal: string; pane?: string }[];
-    }[];
-  }[];
-}
+export type { CommandRunner } from "cody-core/herdr";
 
 /** Settings for opening threads in Herdr. */
 export interface HerdrBackendOptions {
@@ -74,10 +35,6 @@ export interface HerdrBackendOptions {
   codyPackageRoot?: string;
   attempts?: number;
   pause?: () => Promise<void>;
-}
-
-function localId(id: string): boolean {
-  return /^t[0-9a-z]+$/.test(id);
 }
 
 function check(condition: unknown, message: string): asserts condition {
@@ -163,85 +120,6 @@ export async function findCodyPackageRoot(
   }
 }
 
-interface LaunchTerminalParameters {
-  parentId: string;
-  cwd: string;
-  labels: Record<string, string>;
-  argv: string[];
-}
-
-type TerminalGetArgs = {
-  id: string;
-};
-
-class TerminalGet extends NativeCommand<TerminalGetArgs, Terminal> {
-  async execute(run: CommandRunner): Promise<Terminal> {
-    const { id } = this.args;
-    const terminal = (await run("hc", ["get", id, "--json"])) as Terminal;
-    check(
-      terminal.address === id &&
-        terminal.state === "live" &&
-        terminal.labels &&
-        typeof terminal.labels === "object",
-      `Terminal ${id} is not live or could not be verified`,
-    );
-    return terminal;
-  }
-}
-
-type TerminalSummary = Pick<Terminal, "address" | "state">;
-
-class TerminalList extends NativeCommand<void, TerminalSummary[]> {
-  async execute(run: CommandRunner): Promise<TerminalSummary[]> {
-    const list = (await run("hc", ["ls", "--json"])) as {
-      terminals: TerminalSummary[];
-    };
-    check(Array.isArray(list?.terminals), "Herdr returned no terminal list");
-    return list.terminals;
-  }
-}
-
-class TerminalRun extends NativeCommand<LaunchTerminalParameters, string> {
-  async execute(run: CommandRunner): Promise<string> {
-    const { parentId, cwd, labels, argv } = this.args;
-    const launched = (await run("hc", [
-      "run",
-      "--bg",
-      "--json",
-      "--parent",
-      parentId,
-      "--outlive-parent",
-      "--no-notify",
-      "--cwd",
-      cwd,
-      ...Object.entries(labels).flatMap(([key, value]) => [
-        "--label",
-        `${key}=${value}`,
-      ]),
-      "--",
-      ...argv,
-    ])) as { address: string };
-    check(
-      typeof launched.address === "string" && localId(launched.address),
-      "Launch returned no local terminal ID",
-    );
-    return launched.address;
-  }
-}
-
-type TerminalLabelArgs = {
-  id: string;
-  key: string;
-  value: string;
-};
-
-class TerminalLabel extends NativeCommand<TerminalLabelArgs, void> {
-  async execute(run: CommandRunner): Promise<void> {
-    const { id, key, value } = this.args;
-    await run("hc", ["label", id, `${key}=${value}`, "--json"]);
-  }
-}
-
 async function listLiveTerminals(run: CommandRunner): Promise<Terminal[]> {
   const list = await new TerminalList().execute(run);
   return Promise.all(
@@ -249,67 +127,6 @@ async function listLiveTerminals(run: CommandRunner): Promise<Terminal[]> {
       .filter((t) => t.state === "live" && localId(t.address))
       .map((t) => new TerminalGet({ id: t.address }).execute(run)),
   );
-}
-
-class AppList extends NativeCommand<void, Topology> {
-  async execute(run: CommandRunner): Promise<Topology> {
-    const topology = (await run("herdr-app", ["ls"])) as Topology;
-    check(Array.isArray(topology?.spaces), "Herdr returned no space list");
-    return topology;
-  }
-}
-
-abstract class AppAction<Args> extends NativeCommand<Args, void> {
-  protected abstract readonly name: string;
-
-  async execute(run: CommandRunner): Promise<void> {
-    const reply = (await run("herdr-app", [
-      "do",
-      this.name,
-      JSON.stringify(this.args),
-    ])) as { ok?: boolean; error?: unknown };
-    check(
-      reply && !reply.error && reply.ok !== false,
-      `Herdr ${this.name} was not confirmed`,
-    );
-  }
-}
-
-type TabRenameArgs = {
-  id: string;
-  name: string;
-};
-
-class TabRename extends AppAction<TabRenameArgs> {
-  protected readonly name = "tab.rename";
-}
-
-type SpaceSelectArgs = {
-  id: string;
-};
-
-class SpaceSelect extends AppAction<SpaceSelectArgs> {
-  protected readonly name = "space.select";
-}
-
-type TabSelectArgs = {
-  id: string;
-};
-
-class TabSelect extends AppAction<TabSelectArgs> {
-  protected readonly name = "tab.select";
-}
-
-type PaneFocusArgs = {
-  terminal: string;
-};
-
-class PaneFocus extends AppAction<PaneFocusArgs> {
-  protected readonly name = "pane.focus";
-}
-
-class PaneClose extends AppAction<{ pane: string }> {
-  protected readonly name = "pane.close";
 }
 
 async function focusTab(
@@ -565,9 +382,9 @@ class HerdrThreadApi implements ThreadApi {
       this.retainedFiles.add(input.sessionFile);
       const id = await new TerminalRun({
         parentId: caller,
-        cwd: input.cwd,
+        command: { executable: argv[0]!, args: argv.slice(1), cwd: input.cwd },
         labels: { "threads.id": threadId, "herdr.space": space },
-        argv,
+        cli: true,
       }).execute(run);
       child = await new TerminalGet({ id }).execute(run);
     }

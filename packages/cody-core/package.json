@@ -7,6 +7,10 @@
     ".": {
       "types": "./src/index.ts",
       "import": "./src/index.ts"
+    },
+    "./herdr": {
+      "types": "./src/mux/herdr/index.ts",
+      "import": "./src/mux/herdr/index.ts"
     }
   },
   "engines": {

@@ -1,4 +1,17 @@
 export { Cody, type CodyOptions } from "./cody.ts";
+export type {
+  SessionId,
+  CommandSpec,
+  MuxGroup,
+  ShowOptions,
+  Mux,
+} from "./mux/index.ts";
+export {
+  HerdrMux,
+  HerdrLaunchError,
+  MuxPresentationUnavailableError,
+  type HerdrMuxOptions,
+} from "./mux/herdr/index.ts";
 export { defineExtension, type ExtensionSpec } from "./extension.ts";
 export {
   collectSessionData,
