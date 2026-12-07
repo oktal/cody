@@ -1,14 +1,13 @@
-import {
-  createRegistry,
-  defineExtension,
-  defineTask,
-  type Registry,
-} from "@earendil-works/pi-durable";
+import { awaitWithContext, BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { isJsonValue } from "@earendil-works/chord/json";
 import type { Static, TSchema } from "typebox";
 import { registry } from "./registry.ts";
-import type { TaskCheckpoint } from "./execution.ts";
+import type { HerdrMux, SessionId } from "cody-core";
+import { validateAgentOutput, type NodeStore } from "./store.ts";
+import { setTimeout as pause } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
+import type { WorkflowEngine } from "./engine.ts";
 export { WorkflowEngine } from "./engine.ts";
 export type { WorkflowEngineOptions, WorkflowSource } from "./engine.ts";
 
@@ -46,8 +45,18 @@ type FixedArgs<Args extends Value[]> = number extends Args["length"]
 
 /** Resources available during one node execution. */
 export interface ExecutionContext {
+  /** Identity of the enclosing workflow run. */
+  readonly runId: string;
+  /** Title of the enclosing workflow. */
+  readonly workflowName: string;
+  /** Working directory for node commands. */
+  readonly cwd: string;
+  /** Temporary input and output for this call. */
+  readonly store: NodeStore;
+  /** Terminal host for interactive programs. */
+  readonly mux: Pick<HerdrMux, "start" | "stop" | "isRunning" | "show">;
   /** Cancellation signal for this execution, when provided. */
-  readonly signal: AbortSignal | undefined;
+  readonly signal: AbortSignal;
 }
 
 /** Reusable work that executes with concrete inputs. */
@@ -81,8 +90,8 @@ class Function<Args extends Value[], Result extends Value> implements NodeDefini
     this.body = body;
   }
 
-  execute(_context: ExecutionContext, ...inputs: Args) {
-    return this.body(...inputs);
+  execute(context: ExecutionContext, ...inputs: Args) {
+    return awaitWithContext(Promise.resolve(this.body(...inputs)), withAbortSignal(context.signal, BACKGROUND_CONTEXT));
   }
 }
 
@@ -96,8 +105,51 @@ class Agent<Args extends Value[], S extends TSchema> implements NodeDefinition<A
     this.options = Object.freeze({ ...options });
   }
 
-  execute(_context: ExecutionContext, ..._inputs: Args): Static<S> & Value {
-    throw new Error(`Agent node '${this.name}' cannot execute yet`);
+  async execute(context: ExecutionContext, ...inputs: Args): Promise<Static<S> & Value> {
+    const { store, signal, mux } = context;
+    signal.throwIfAborted();
+    await store.writeInput({
+      systemPrompt: this.options.systemPrompt,
+      prompt: this.options.prompt(...inputs),
+      returns: this.options.returns,
+    });
+    signal.throwIfAborted();
+    const session = await mux.start({
+      executable: process.execPath,
+      args: [fileURLToPath(new URL("../../../bin/cody", import.meta.url))],
+      cwd: context.cwd,
+      env: { CODY_FLOW_NODE_DIR: store.path },
+    });
+    try {
+      signal.throwIfAborted();
+      try {
+        await mux.show?.(session, { group: { key: context.runId, title: context.workflowName } });
+      } catch (error) {
+        console.warn(`Could not show agent ${session}; its execution continues.`, error);
+      }
+      return await this.waitForOutput(session, context);
+    } catch (error) {
+      try {
+        if (await mux.isRunning(session).catch(() => true)) await mux.stop(session);
+      } catch (stopError) {
+        console.warn(`Could not stop ${session}:`, stopError);
+      }
+      throw error;
+    }
+  }
+
+  private async waitForOutput(session: SessionId, { store, mux, signal }: ExecutionContext) {
+    for (;;) {
+      signal.throwIfAborted();
+      const output = await store.readOutput();
+      if (output !== undefined) return validateAgentOutput(this.options.returns, output);
+      if (!(await mux.isRunning(session))) {
+        const last = await store.readOutput();
+        if (last !== undefined) return validateAgentOutput(this.options.returns, last);
+        throw new Error(`Agent '${this.name}' exited without submitting a result`);
+      }
+      await pause(500, undefined, { signal });
+    }
   }
 }
 
@@ -180,32 +232,49 @@ export interface WorkflowModule {
 }
 
 /** A task definition associated with its identifier in a plan. */
-export interface PlannedTask {
+interface PlannedTask {
   /** The identifier used by graph nodes to refer to this task. */
   readonly id: string;
   /** The task's display name and executable function. */
   readonly definition: NodeDefinition<never, Value>;
 }
 
-/**
- * A workflow plan containing the information needed for execution.
- * The graph is paired with executable tasks, source, and original inputs.
- */
-export interface PhysicalPlan<Result extends Value> {
-  /** The name declared by the workflow definition. */
-  readonly name: string;
-  /** The task graph selected for execution. */
-  readonly graph: Graph;
-  /** The executable definitions referenced by the graph. */
-  readonly tasks: readonly PlannedTask[];
-  /** The durable task definitions registered by graph node ID. */
-  readonly registry: Registry;
-  /** The source module from which the workflow was loaded. */
-  readonly module: WorkflowModule;
-  /** The concrete inputs supplied when the graph was built. */
-  readonly inputs: readonly Value[];
-  /** The builder's output value or reference to a task result. */
-  readonly output: ResultRef<Result> | Result;
+/** One planned call bound to its executable definition. */
+export interface PhysicalNode extends TaskNode {
+  /** The reusable work invoked by this call. */
+  readonly definition: NodeDefinition<never, Value>;
+}
+
+/** A bound workflow graph with scheduling indexes prepared before execution. */
+export class PhysicalPlan<Result extends Value> {
+  /** The source, inputs, and graph selected for execution. */
+  readonly logical: LogicalPlan<Result>;
+  /** Calls bound to their executable definitions, in declaration order. */
+  readonly nodes: readonly PhysicalNode[];
+  /** Calls with no dependencies, ready when execution starts. */
+  readonly roots: readonly PhysicalNode[];
+  /** Direct consumers of each call's result, indexed by producing call ID. */
+  readonly dependents: ReadonlyMap<string, readonly PhysicalNode[]>;
+
+  constructor(logical: LogicalPlan<Result>, tasks: readonly PlannedTask[]) {
+    this.logical = logical;
+    const definitions = new Map(tasks.map((task) => [task.id, task.definition]));
+    this.nodes = Object.freeze(logical.graph.nodes.map((node) =>
+      Object.freeze({ ...node, definition: definitions.get(node.taskId)! }),
+    ));
+    this.roots = Object.freeze(this.nodes.filter((node) => !node.dependencies.length));
+    const dependents = new Map<string, PhysicalNode[]>(this.nodes.map((node) => [node.id, []]));
+    for (const node of this.nodes) {
+      for (const dependency of node.dependencies) dependents.get(dependency)!.push(node);
+    }
+    this.dependents = new Map([...dependents].map(([id, nodes]) => [id, Object.freeze(nodes)]));
+    Object.freeze(this);
+  }
+
+  /** Executes this prepared graph and returns its selected output. */
+  execute(engine: Pick<WorkflowEngine, "run">, options: { signal?: AbortSignal } = {}): Promise<Result> {
+    return engine.run(this, options);
+  }
 }
 
 /**
@@ -383,97 +452,6 @@ function rejectAsyncOutput(output: unknown): void {
 }
 
 /**
- * Defines the durable work for one graph node.
- * Returns a task definition that accepts the node's resolved arguments.
- */
-function defineDurableTask(
-  id: string,
-  definition: NodeDefinition<Value[], Value>,
-) {
-  return defineTask<Value[], TaskCheckpoint, Value>({
-    name: id,
-    version: 1,
-    initial: () => ({ phase: "run", attempted: false }),
-    phases: {
-      run: async (call, runtime, context) => {
-        // A recorded attempt without an accepted outcome must not run again.
-        if (call.state.checkpoint.attempted) {
-          await runtime.commit(
-            () => ({
-              status: "sleeping",
-              checkpoint: { phase: "run", attempted: true },
-              signals: [{ signal: "flow.task.interrupted", key: String(call.id) }],
-            }),
-            context,
-          );
-          return;
-        }
-        await runtime.commit(
-          () => ({
-            status: "running",
-            checkpoint: { phase: "run", attempted: true },
-          }),
-          context,
-        );
-        let result: Value;
-        try {
-          result = await definition.execute({ signal: context.abortSignal }, ...call.input);
-          validateValue(result);
-        } catch (error) {
-          if (context.abortSignal?.aborted) throw error;
-          await runtime.commit(
-            () => ({
-              status: "terminal",
-              outcome: {
-                status: "failed",
-                error: {
-                  message:
-                    error instanceof Error ? error.message : String(error),
-                },
-              },
-            }),
-            context,
-          );
-          return;
-        }
-        await runtime.commit(
-          () => ({
-            status: "terminal",
-            outcome: { status: "completed", result },
-          }),
-          context,
-        );
-      },
-    },
-    abort: async (_call, runtime, context) => {
-      await runtime.commit(
-        () => ({ status: "terminal", outcome: { status: "aborted" } }),
-        context,
-      );
-    },
-  });
-}
-
-/**
- * Registers durable task definitions for a built graph.
- * Returns a physical plan containing the registry and workflow source.
- */
-function preparePhysicalPlan<Result extends Value>(
-  plan: Omit<PhysicalPlan<Result>, "registry" | "module">,
-  module: WorkflowModule,
-): PhysicalPlan<Result> {
-  const durableRegistry = createRegistry();
-  const definitions = new Map(
-    plan.tasks.map((task) => [task.id, task.definition]),
-  );
-  const tasks = plan.graph.nodes.map((node) =>
-    defineDurableTask(node.id, definitions.get(node.taskId)!),
-  );
-  durableRegistry.install(defineExtension({ name: plan.name, tasks }));
-  return Object.freeze({ ...plan, registry: durableRegistry, module });
-}
-
-/**
  * Defines a reusable recipe for building a task graph. Defining the workflow does
  * not run the recipe; calling `.build()` runs it synchronously with concrete inputs.
  * Every task call made by the recipe appears in the plan. Returning a value or a
@@ -513,14 +491,14 @@ export function workflow<Args extends Value[], Result extends Value>(
         });
         const tasks = Object.freeze(context.tasks);
         const inputs = Object.freeze([...args]);
-        return Object.freeze({
+        const logical: LogicalPlan<Result> = Object.freeze({
           module,
           inputs,
           name,
           graph,
-          prepare: () =>
-            preparePhysicalPlan({ name, graph, tasks, inputs, output }, module),
+          prepare: () => new PhysicalPlan(logical, tasks),
         });
+        return logical;
       } finally {
         activeBuild = previousBuild;
       }

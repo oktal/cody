@@ -11,6 +11,7 @@ import {
   TerminalFind,
   TerminalGet,
   TerminalKill,
+  TerminalList,
   TerminalRun,
   type CommandRunner,
   type Terminal,
@@ -229,6 +230,12 @@ export class HerdrMux implements Mux {
         error,
       );
     }
+  }
+
+  /** Whether the underlying program is live, independently of any attached pane. */
+  async isRunning(session: SessionId): Promise<boolean> {
+    const terminals = await new TerminalList().execute(this.run);
+    return terminals.some(t => t.address === session && t.state === "live");
   }
 
   async stop(session: SessionId): Promise<void> {

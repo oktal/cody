@@ -1,4 +1,9 @@
-import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
+import {
+  BACKGROUND_CONTEXT,
+  awaitWithContext,
+  withAbortSignal,
+  withCancel,
+} from "@earendil-works/chord/context";
 import {
   defineExtension,
   defineTask,
@@ -9,9 +14,17 @@ import {
   type Task as DurableTask,
   type TaskId,
 } from "@earendil-works/pi-durable";
-import { copyJson } from "@earendil-works/chord/json";
+import { copyJson, isJsonValue } from "@earendil-works/chord/json";
 import { randomUUID } from "node:crypto";
-import type { PhysicalPlan, TaskNode, Value } from "./index.ts";
+import { ExecutionStore } from "./store.ts";
+import type {
+  Argument,
+  ExecutionContext,
+  NodeDefinition,
+  PhysicalPlan,
+  PhysicalNode,
+  Value,
+} from "./index.ts";
 
 /** The persisted execution progress of one workflow task call. */
 export interface TaskCheckpoint {
@@ -30,7 +43,10 @@ export class Execution<Result extends Value> implements Disposable {
   /** The shared registry containing active runs' task definitions. */
   private readonly registry: Registry;
   /** The unique identity of this run. */
-  private readonly runId = randomUUID();
+  private readonly runId: string;
+  private readonly store: ExecutionStore;
+  private readonly cancellation = new AbortController();
+  private readonly activeBodies = new Set<Promise<Value>>();
   /** Durable definitions indexed by their graph node IDs. */
   private readonly tasks: Map<
     string,
@@ -40,37 +56,35 @@ export class Execution<Result extends Value> implements Disposable {
   private readonly extension: Extension;
   /** The conversation initialized by the factory for this run. */
   private conversation!: Conversation;
-  /** Graph nodes that have not produced accepted results. */
-  private readonly pending: Map<string, TaskNode>;
-  /** Accepted results indexed by graph node ID. */
-  private readonly results = new Map<string, Value>();
 
   private constructor(
     plan: PhysicalPlan<Result>,
     harness: Harness,
     registry: Registry,
+    cwd: string,
+    mux: ExecutionContext["mux"],
+    runId: string,
+    store: ExecutionStore,
   ) {
+    this.runId = runId;
+    this.store = store;
     this.plan = plan;
     this.harness = harness;
     this.registry = registry;
-    this.pending = new Map(plan.graph.nodes.map((node) => [node.id, node]));
-    this.tasks = new Map(
-      plan.graph.nodes.map((node) => {
-        const task = plan.registry.snapshot().task(node.id) as DurableTask<
-          Value[],
-          TaskCheckpoint,
-          Value,
-          object
-        >;
-        return [
-          node.id,
-          defineTask({
-            ...task.definition,
-            name: `${this.runId}:${node.id}`,
-          }),
-        ] as const;
-      }),
-    );
+    this.tasks = new Map();
+    for (const node of plan.nodes) {
+      const resources = {
+        runId,
+        workflowName: plan.logical.name,
+        cwd,
+        mux,
+        store: store.forNode(node),
+      };
+      const task = defineDurableTask(`${runId}:${node.id}`, (inputs, signal) =>
+        this.invoke(node.definition, inputs, resources, signal),
+      );
+      this.tasks.set(node.id, task);
+    }
     this.extension = defineExtension({
       name: this.runId,
       tasks: [...this.tasks.values()],
@@ -85,14 +99,27 @@ export class Execution<Result extends Value> implements Disposable {
     plan: PhysicalPlan<Result>,
     harness: Harness,
     registry: Registry,
+    cwd: string,
+    mux: ExecutionContext["mux"],
   ): Promise<Execution<Result>> {
-    const execution = new Execution(plan, harness, registry);
+    const runId = randomUUID();
+    const store = await ExecutionStore.create(runId);
+    const execution = new Execution(
+      plan,
+      harness,
+      registry,
+      cwd,
+      mux,
+      runId,
+      store,
+    );
     execution.registerTasks();
     try {
       execution.conversation = await execution.createConversation();
       return execution;
     } catch (error) {
       execution[Symbol.dispose]();
+      await store.close();
       throw error;
     }
   }
@@ -101,14 +128,100 @@ export class Execution<Result extends Value> implements Disposable {
    * Executes ready nodes and records the completed workflow output.
    * Returns that output, or rejects when execution cannot complete.
    */
-  async run(): Promise<Result> {
-    while (this.pending.size) {
-      const node = this.nextReadyNode();
-      const result = await this.executeNode(node);
-      this.results.set(node.id, result);
-      this.pending.delete(node.id);
+  async run(signal?: AbortSignal): Promise<Result> {
+    const onCancel = () => this.cancellation.abort(signal?.reason);
+    signal?.addEventListener("abort", onCancel, { once: true });
+    if (signal?.aborted) onCancel();
+    try {
+      const result = await this.executeGraph();
+      this.cancellation.signal.throwIfAborted();
+      await this.recordCompletion(result);
+      this.cancellation.signal.throwIfAborted();
+      await this.store.close();
+      return result;
+    } finally {
+      signal?.removeEventListener("abort", onCancel);
     }
-    return this.complete();
+  }
+
+  private async executeGraph(): Promise<Result> {
+    const ready = [...this.plan.roots];
+    const results = new Map<string, Value>();
+    const running = new Map<string, Promise<{ id: string; value: Value }>>();
+    const signal = this.cancellation.signal;
+    const context = withAbortSignal(signal, BACKGROUND_CONTEXT);
+
+    const resolveValue = (arg: Argument) =>
+      arg.kind === "literal" ? arg.value : results.get(arg.nodeId)!;
+
+    const start = (node: PhysicalNode) => {
+      const inputs = node.arguments.map(resolveValue);
+      const completion = this.executeNode(node, inputs).then(value => ({ id: node.id, value }));
+      running.set(node.id, completion);
+    };
+
+    const nodeCompleted = ({ id, value }: { id: string; value: Value }) => {
+      running.delete(id);
+      results.set(id, value);
+      for (const next of this.plan.dependents.get(id)!) {
+        if (next.dependencies.every(dep => results.has(dep))) ready.push(next);
+      }
+    };
+
+    try {
+      while (ready.length || running.size) {
+        signal.throwIfAborted();
+        const node = ready.shift();
+        if (node) start(node);
+        else nodeCompleted(await awaitWithContext(Promise.race(running.values()), context));
+      }
+      if (results.size !== this.plan.nodes.length) throw new Error("Workflow graph has unfinished nodes");
+      return resolveValue(this.plan.logical.graph.output) as Result;
+    } catch (error) {
+      this.cancellation.abort(error);
+      await this.cancelActiveNodes(running.values());
+      throw error;
+    }
+  }
+
+  private async invoke(
+    definition: NodeDefinition<Value[], Value>,
+    inputs: Value[],
+    resources: Omit<ExecutionContext, "signal">,
+    taskSignal?: AbortSignal,
+  ) {
+    const signal = taskSignal
+      ? AbortSignal.any([this.cancellation.signal, taskSignal])
+      : this.cancellation.signal;
+    signal.throwIfAborted();
+    const body = Promise.resolve(
+      definition.execute({ ...resources, signal }, ...inputs),
+    );
+    this.activeBodies.add(body);
+    try {
+      return await awaitWithContext(
+        body,
+        withAbortSignal(signal, BACKGROUND_CONTEXT),
+      );
+    } finally {
+      void body.finally(() => this.activeBodies.delete(body)).catch(() => {});
+    }
+  }
+
+  private async cancelActiveNodes(running: Iterable<Promise<unknown>>) {
+    const cleanup = withAbortSignal(
+      AbortSignal.timeout(3000),
+      BACKGROUND_CONTEXT,
+    );
+    const drain = Promise.allSettled([...running, ...this.activeBodies]);
+    try {
+      await awaitWithContext(
+        Promise.all([this.conversation.abort(cleanup), drain]),
+        cleanup,
+      );
+    } catch (error) {
+      console.warn(`Could not confirm cancellation of workflow ${this.runId}:`, error);
+    }
   }
 
   /** Installs this run's task definitions in the shared registry. */
@@ -126,7 +239,7 @@ export class Execution<Result extends Value> implements Disposable {
    * Returns the conversation after that initial state is persisted.
    */
   private createConversation(): Promise<Conversation> {
-    const plan = this.plan;
+    const plan = this.plan.logical;
     return this.harness.createConversation(
       {
         ownership: { kind: "ownerless" },
@@ -161,26 +274,13 @@ export class Execution<Result extends Value> implements Disposable {
     );
   }
 
-  /** Returns a pending node whose dependencies have accepted results. */
-  private nextReadyNode(): TaskNode {
-    const node = [...this.pending.values()].find((node) =>
-      node.dependencies.every((id) => this.results.has(id)),
-    );
-    if (!node) throw new Error("Workflow graph has no ready task");
-    return node;
-  }
-
   /**
    * Creates and executes a durable task with the node's resolved inputs.
    * Returns its accepted result, or records its failure and rejects.
    */
-  private async executeNode(node: TaskNode): Promise<Value> {
-    const inputs = node.arguments.map((argument) =>
-      argument.kind === "literal"
-        ? argument.value
-        : this.results.get(argument.nodeId)!,
-    );
+  private async executeNode(node: PhysicalNode, inputs: Value[]): Promise<Value> {
     const taskId = await this.conversation.commit(async (tx) => {
+      this.cancellation.signal.throwIfAborted();
       const taskId = await tx.createTask(this.tasks.get(node.id)!, inputs, {
         ownership: { kind: "conversation" },
       });
@@ -210,12 +310,8 @@ export class Execution<Result extends Value> implements Disposable {
     return outcome.result;
   }
 
-  /** Records successful completion and returns the workflow's selected output. */
-  private async complete(): Promise<Result> {
-    const output =
-      this.plan.graph.output.kind === "literal"
-        ? this.plan.graph.output.value
-        : this.results.get(this.plan.graph.output.nodeId)!;
+  /** Records the result of a completed workflow. */
+  private async recordCompletion(output: Result): Promise<void> {
     await this.conversation.commit(
       (tx) =>
         tx.appendEntry(this.conversation.id, {
@@ -224,7 +320,6 @@ export class Execution<Result extends Value> implements Disposable {
         }),
       BACKGROUND_CONTEXT,
     );
-    return output as Result;
   }
 
   /**
@@ -269,4 +364,79 @@ export class Execution<Result extends Value> implements Disposable {
       cancel();
     }
   }
+}
+
+/**
+ * Defines the durable work for one graph node.
+ * Returns a task definition that accepts the node's resolved arguments.
+ */
+function defineDurableTask(
+  id: string,
+  execute: (inputs: Value[], signal?: AbortSignal) => Promise<Value>,
+) {
+  return defineTask<Value[], TaskCheckpoint, Value>({
+    name: id,
+    version: 1,
+    initial: () => ({ phase: "run", attempted: false }),
+    phases: {
+      run: async (call, runtime, context) => {
+        // A recorded attempt without an accepted outcome must not run again.
+        if (call.state.checkpoint.attempted) {
+          await runtime.commit(
+            () => ({
+              status: "sleeping",
+              checkpoint: { phase: "run", attempted: true },
+              signals: [
+                { signal: "flow.task.interrupted", key: String(call.id) },
+              ],
+            }),
+            context,
+          );
+          return;
+        }
+        await runtime.commit(
+          () => ({
+            status: "running",
+            checkpoint: { phase: "run", attempted: true },
+          }),
+          context,
+        );
+        let result: Value;
+        try {
+          result = await execute(call.input, context.abortSignal);
+          if (!isJsonValue(result))
+            throw new TypeError("Expected a concrete JSON value");
+        } catch (error) {
+          if (context.abortSignal?.aborted) throw error;
+          await runtime.commit(
+            () => ({
+              status: "terminal",
+              outcome: {
+                status: "failed",
+                error: {
+                  message:
+                    error instanceof Error ? error.message : String(error),
+                },
+              },
+            }),
+            context,
+          );
+          return;
+        }
+        await runtime.commit(
+          () => ({
+            status: "terminal",
+            outcome: { status: "completed", result },
+          }),
+          context,
+        );
+      },
+    },
+    abort: async (_call, runtime, context) => {
+      await runtime.commit(
+        () => ({ status: "terminal", outcome: { status: "aborted" } }),
+        context,
+      );
+    },
+  });
 }

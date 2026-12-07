@@ -39,7 +39,7 @@ buildNpmPackage {
       ]);
   };
   nodejs = nodejs_24;
-  npmDepsHash = "sha256-g9HFpR52xpwbGKtmgBcjoxrwbVEoJEXhTg19XPuep1s=";
+  npmDepsHash = "sha256-p9YVXHA7cdsfG/X+Sh2Vj7o1ZVODG0KjKQ6ZxuftN8w=";
   npmFlags = [
     "--omit=dev"
     "--ignore-scripts"

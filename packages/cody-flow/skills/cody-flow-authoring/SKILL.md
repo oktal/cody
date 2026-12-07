@@ -5,7 +5,7 @@ description: Author an in-memory TypeScript workflow when the user asks Cody to 
 
 Use `create_workflow` with a complete TypeScript `source` string, not a prompt, path, Markdown fence or JSON graph. Supply concrete `inputs` in parameter order (or omit for a zero-argument workflow). Do not write a workflow file, prepare a run, or run the tasks.
 
-Import `fn` and `workflow` from `cody-flow`. Define tasks at module scope. Default-export `workflow(name, synchronousBuilder)`. Calling a wrapped task in the builder declares a distinct invocation; passing its result directly to another task establishes an edge. Return a result reference or concrete JSON value. Do not await or branch on result references. Inputs and results are JSON values. Use `agent(name, { systemPrompt, prompt, returns })` for a plan-only agent node; `returns` is a TypeBox schema. Keep imports, module initialization, and builder free of I/O and other side effects: they execute during review. Never call task bodies directly.
+Import `fn` and `workflow` from `cody-flow`. Define tasks at module scope. Default-export `workflow(name, synchronousBuilder)`. Calling a wrapped task in the builder declares a distinct invocation; passing its result directly to another task establishes an edge. Return a result reference or concrete JSON value. Do not await or branch on result references. Inputs and results are JSON values. Use `agent(name, { systemPrompt, prompt, returns })` for an interactive agent node; `returns` is a TypeBox schema. Keep imports, module initialization, and builder free of I/O and other side effects: they execute during review. Never call task bodies directly.
 
 Example module (with `inputs: ["Release notes"]`):
 

@@ -11,7 +11,10 @@ import { CodeView } from "#tui/view/code";
 import { GraphView } from "#tui/view/graph";
 import { directionForKey } from "#tui/view/navigation";
 
-/** A read-only workflow review with persistent Code and Graph tabs. */
+/** The user's decision about running the displayed plan. */
+type ReviewDecision = "approve" | "dismiss";
+
+/** A workflow review with persistent Code and Graph tabs. */
 export class MainView implements Component {
   private tab: "code" | "graph" = "graph";
   private readonly code: CodeView;
@@ -20,14 +23,14 @@ export class MainView implements Component {
   private readonly theme: Theme;
   private readonly rows: () => number;
   private readonly redraw: () => void;
-  private readonly close: () => void;
+  private readonly finish: (decision: ReviewDecision) => void;
 
   constructor(
     plan: LogicalPlan<Value>,
     theme: Theme,
     rows: () => number,
     redraw: () => void,
-    close: () => void,
+    finish: (decision: ReviewDecision) => void,
   ) {
     this.code = new CodeView(plan.module.source);
     this.graph = new GraphView(plan.graph);
@@ -35,7 +38,7 @@ export class MainView implements Component {
     this.theme = theme;
     this.rows = rows;
     this.redraw = redraw;
-    this.close = close;
+    this.finish = finish;
   }
 
   invalidate(): void {
@@ -43,7 +46,8 @@ export class MainView implements Component {
   }
 
   handleInput(data: string): void {
-    if (matchesKey(data, "escape")) return this.close();
+    if (matchesKey(data, "escape")) return this.finish("dismiss");
+    if (matchesKey(data, "a")) return this.finish("approve");
     if (matchesKey(data, "tab") || matchesKey(data, "shift+tab"))
       this.tab = this.tab === "code" ? "graph" : "code";
     else {
@@ -91,20 +95,20 @@ export class MainView implements Component {
       border(`╭${rule}╮`),
       row(header),
       ...body.map(row),
-      row(this.theme.fg("muted", `Tab switch · ${hint} · Esc close`)),
+      row(this.theme.fg("muted", `a Approve & run · Esc dismiss · Tab switch · ${hint}`)),
       border(`╰${rule}╯`),
     ];
   }
 }
 
-/** Opens an already-built logical plan without preparing it or registering any execution action. */
+/** Displays the plan and returns the user's execution decision. */
 export async function openWorkflowView(
   ctx: ExtensionContext,
   plan: LogicalPlan<Value>,
-): Promise<void> {
+): Promise<ReviewDecision> {
   if (ctx.mode !== "tui")
     throw new Error("Workflow review requires interactive Pi");
-  await ctx.ui.custom<void>(
+  return ctx.ui.custom<ReviewDecision>(
     (tui, theme, _keys, done) =>
       new MainView(
         plan,

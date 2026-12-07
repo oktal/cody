@@ -23,9 +23,9 @@ export class ReviewController {
   }
 
   /** Runs the displayed plan and returns its output. Stale or repeated approvals reject. */
-  async approve<Result extends Value>(plan: LogicalPlan<Result>): Promise<Result> {
+  async approve<Result extends Value>(plan: LogicalPlan<Result>, options: { signal?: AbortSignal } = {}): Promise<Result> {
     if (this.pending !== plan) throw new Error("Plan is not awaiting approval");
     this.pending = undefined;
-    return this.engine.run(plan.prepare());
+    return plan.prepare().execute(this.engine, options);
   }
 }

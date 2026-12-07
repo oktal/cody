@@ -9,8 +9,10 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import envPaths from "env-paths";
 import { createJiti } from "jiti";
+import * as typebox from "typebox";
+import { HerdrMux } from "cody-core";
 import * as codyFlow from "./index.ts";
-import type { PhysicalPlan, Value, Workflow } from "./index.ts";
+import type { ExecutionContext, PhysicalPlan, Value, Workflow } from "./index.ts";
 import { registry } from "./registry.ts";
 import { Execution } from "./execution.ts";
 
@@ -18,6 +20,8 @@ import { Execution } from "./execution.ts";
 export interface WorkflowEngineOptions {
   /** Absolute path to the project directory. */
   readonly projectRoot: string;
+  /** Terminal host used by agent nodes. */
+  readonly mux?: ExecutionContext["mux"];
   /** The durable store owned and closed by this engine. */
   readonly storage: Storage;
   /**
@@ -55,6 +59,7 @@ export type WorkflowSource =
  */
 export class WorkflowEngine implements AsyncDisposable {
   private readonly projectRoot: string;
+  private readonly mux: ExecutionContext["mux"];
   /** Additional directories searched for named workflows, in precedence order. */
   private readonly workflowDirectories: readonly string[];
   /** The durable store owned by this engine. */
@@ -71,6 +76,7 @@ export class WorkflowEngine implements AsyncDisposable {
       throw new TypeError("Workflow project root must be an absolute path");
     }
     this.projectRoot = options.projectRoot;
+    this.mux = options.mux ?? new HerdrMux({ headless: !process.env.HC_TERMINAL_ID });
     this.storage = options.storage;
     this.workflowDirectories = (options.workflowDirectories ?? []).map(
       (directory) => resolve(this.projectRoot, directory),
@@ -110,15 +116,18 @@ export class WorkflowEngine implements AsyncDisposable {
    * Executes a physical plan and persists its progress.
    * Returns the workflow's output, or rejects when execution cannot complete.
    */
-  async run<Result extends Value>(plan: PhysicalPlan<Result>): Promise<Result> {
+  async run<Result extends Value>(plan: PhysicalPlan<Result>, options: { signal?: AbortSignal } = {}): Promise<Result> {
+    options.signal?.throwIfAborted();
     if (this.closePromise) throw new Error("Workflow engine is closed");
     const harness = await this.openHarness();
     using execution = await Execution.create(
       plan,
       harness,
       this.durableRegistry,
+      this.projectRoot,
+      this.mux,
     );
-    return await execution.run();
+    return await execution.run(options.signal);
   }
 
   /** Opens the shared execution Harness and returns it. */
@@ -135,8 +144,9 @@ export class WorkflowEngine implements AsyncDisposable {
   }
 
   /**
-   * Loads a workflow from a saved file or inline TypeScript.
-   * Returns a reusable workflow that builds a task graph from concrete inputs.
+   * Evaluates a fresh workflow module and returns its default export.
+   * Loading runs module-level code, but does not invoke the builder or task bodies.
+   * Imported dependencies retain their normal caching behavior.
    */
   async load(input: WorkflowSource): Promise<Workflow<Value[], Value>> {
     let source: string;
@@ -173,10 +183,10 @@ export class WorkflowEngine implements AsyncDisposable {
 
     const jiti = createJiti(import.meta.url, {
       fsCache: false,
-      moduleCache: false,
+      moduleCache: true,
       tryNative: false,
       interopDefault: false,
-      virtualModules: { "cody-flow": codyFlow },
+      virtualModules: { "cody-flow": codyFlow, typebox },
     });
     const namespace = (await jiti.evalModule(source, {
       filename,
