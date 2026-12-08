@@ -38,9 +38,30 @@ function stableId(prefix: string, ...parts: string[]): string {
   return `${prefix}-${createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 28)}`;
 }
 
+/** Maximum terminal name length accepted by hc. */
+const HC_NAME_MAX_LENGTH = 32;
+const NAME_SEPARATOR = "-";
+const FALLBACK_TASK_NAME = "task";
+
+/** Builds a readable attachment name while preserving the full terminal ID. */
+function attachmentName(title: string | undefined, terminalId: SessionId, viewKey: string): string {
+  if (!title) return viewKey;
+
+  const suffix = `${NAME_SEPARATOR}${terminalId}`;
+  const maxPrefixLength = HC_NAME_MAX_LENGTH - suffix.length;
+  if (maxPrefixLength <= 0) return viewKey;
+
+  const titleParts = title.toLowerCase().match(/[a-z0-9]+/g);
+  const slug = titleParts?.join(NAME_SEPARATOR) ?? FALLBACK_TASK_NAME;
+  const prefix = slug.slice(0, maxPrefixLength).replace(/-$/, "");
+  return `${prefix}${suffix}`;
+}
+
 /** A disposable attachment of one session to a particular space and tab. */
 class HerdrAttachment {
-  /** Deterministic native name reserving this session's view in this tab. */
+  /** Stable lookup key for this session's view in this tab. */
+  private readonly viewKey: string;
+  /** Native attachment name displayed in the agent tree. */
   readonly name: string;
   /** Literal invocation of the attachment client, not the underlying program. */
   private readonly terminal: HcAttach;
@@ -49,11 +70,16 @@ class HerdrAttachment {
   /** Desktop tab receiving the attachment. */
   private readonly tab: string;
 
-  constructor(terminal: HcAttach, space: string, tab: string) {
+  /** Parent session of the visible attachment. */
+  private readonly parent: SessionId | undefined;
+
+  constructor(terminal: HcAttach, space: string, tab: string, parent?: SessionId, title?: string) {
+    this.parent = parent;
     this.terminal = terminal;
     this.space = space;
     this.tab = tab;
-    this.name = stableId("mx", terminal.terminal, space, tab);
+    this.viewKey = stableId("mx", terminal.terminal, space, tab);
+    this.name = attachmentName(title, terminal.terminal, this.viewKey);
   }
 
   async ensureVisible(run: CommandRunner): Promise<void> {
@@ -64,32 +90,20 @@ class HerdrAttachment {
 
   private async find(run: CommandRunner): Promise<Terminal | undefined> {
     const found = await new TerminalFind({
-      labels: { "cody.mux.view": this.name },
+      labels: { "cody.mux.view": this.viewKey },
     }).execute(run);
     check(found.length <= 1, "Multiple attachment terminals claim this view");
-    if (found[0]) this.verify(found[0]);
     return found[0];
-  }
-
-  private verify(terminal: Terminal): void {
-    check(
-      terminal.name === this.name &&
-        terminal.argv?.length === 3 &&
-        terminal.argv[1] === "attach" &&
-        terminal.argv[2] === this.terminal.terminal &&
-        terminal.labels["herdr.space"] === this.space &&
-        terminal.labels["herdr.tab"] === this.tab,
-      "Attachment identity changed; no duplicate was launched",
-    );
   }
 
   private async open(run: CommandRunner): Promise<string> {
     try {
       return await new TerminalRun({
         command: this.terminal,
+        ...(this.parent && { parentId: this.parent }),
         name: this.name,
         labels: {
-          "cody.mux.view": this.name,
+          "cody.mux.view": this.viewKey,
           "cody.mux.session": this.terminal.terminal,
           "herdr.space": this.space,
           "herdr.tab": this.tab,
@@ -117,11 +131,7 @@ class HerdrAttachment {
         (entry) => entry.terminal === id && entry.pane,
       );
 
-      if (hasPane) {
-        const terminal = await new TerminalGet({ id }).execute(run);
-        this.verify(terminal);
-        return;
-      }
+      if (hasPane) return;
 
       await pause(100);
     }
@@ -168,6 +178,8 @@ function prepareLaunch(command: CommandSpec): CommandSpec {
 
 /** Hosts independent programs in hc, with optional disposable desktop attachments. */
 export class HerdrMux implements Mux {
+  /** Session from which the mux was invoked, when known. */
+  readonly currentSession = process.env.HC_TERMINAL_ID as SessionId | undefined;
   /** Desktop presentation capability, absent in headless mode. */
   declare readonly show?: NonNullable<Mux["show"]>;
   /** Native JSON command executor. */
@@ -204,6 +216,8 @@ export class HerdrMux implements Mux {
           new HcAttach(session, options.hcExecutable),
           space,
           tab,
+          optionsForShow?.parent,
+          optionsForShow?.title,
         );
         await attachment.ensureVisible(this.run);
         await new TabRename({

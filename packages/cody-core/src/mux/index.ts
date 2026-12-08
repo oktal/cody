@@ -27,6 +27,10 @@ export interface MuxGroup {
 export interface ShowOptions {
   /** Run whose sessions should be presented together. */
   group?: MuxGroup;
+  /** Display title for the session's view. */
+  title?: string;
+  /** Session under which the new view should appear. */
+  parent?: SessionId | undefined;
 }
 
 /**
@@ -36,6 +40,8 @@ export interface ShowOptions {
  * A program continues to run even when its terminal is no longer on screen.
  */
 export interface Mux {
+  /** Session from which the mux was invoked, when known. */
+  readonly currentSession?: SessionId | undefined;
   /** Starts a program in a new session without presenting its terminal. */
   start(command: CommandSpec): Promise<SessionId>;
   /** Presents an existing session without restarting its program, when presentation is available. */

@@ -2,7 +2,7 @@ import { awaitWithContext, BACKGROUND_CONTEXT, withAbortSignal } from "@earendil
 import { isJsonValue } from "@earendil-works/chord/json";
 import type { Static, TSchema } from "typebox";
 import { registry } from "./registry.ts";
-import type { HerdrMux, SessionId } from "cody-core";
+import type { HerdrMux, Mux, SessionId } from "cody-core";
 import { validateAgentOutput, type NodeStore } from "./store.ts";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -54,7 +54,7 @@ export interface ExecutionContext {
   /** Temporary input and output for this call. */
   readonly store: NodeStore;
   /** Terminal host for interactive programs. */
-  readonly mux: Pick<HerdrMux, "start" | "stop" | "isRunning" | "show">;
+  readonly mux: Mux & Pick<HerdrMux, "isRunning">;
   /** Cancellation signal for this execution, when provided. */
   readonly signal: AbortSignal;
 }
@@ -123,7 +123,11 @@ class Agent<Args extends Value[], S extends TSchema> implements NodeDefinition<A
     try {
       signal.throwIfAborted();
       try {
-        await mux.show?.(session, { group: { key: context.runId, title: context.workflowName } });
+        await mux.show?.(session, {
+          title: `${context.workflowName}-${this.name}`,
+          group: { key: context.runId, title: context.workflowName },
+          parent: mux.currentSession,
+        });
       } catch (error) {
         console.warn(`Could not show agent ${session}; its execution continues.`, error);
       }
