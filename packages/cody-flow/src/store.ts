@@ -8,6 +8,8 @@ import type { TaskNode, Value } from "./index.ts";
 
 /** The resolved inputs for one interactive agent session. */
 export interface AgentInput {
+  /** Initial model for this session, written as `provider/model-id`. When unspecified, the backend chooses. */
+  model?: string;
   /** Instructions for the agent. */
   systemPrompt: string;
   /** Initial message for this call. */
@@ -17,7 +19,10 @@ export interface AgentInput {
 }
 
 /** Checks an agent result without converting it or applying schema defaults. */
-export function validateAgentOutput<S extends TSchema>(schema: S, result: unknown): Static<S> & Value {
+export function validateAgentOutput<S extends TSchema>(
+  schema: S,
+  result: unknown,
+): Static<S> & Value {
   if (!isJsonValue(result) || !Check(schema, result))
     throw new Error("Output does not match the node's return schema");
   return result;
@@ -49,6 +54,41 @@ export class ExecutionStore {
   }
 }
 
+/** Error details preserved when a node reports a failure. */
+type FailureDetails = Pick<Error, "name" | "message" | "stack">;
+
+/** A node failure that can be saved as JSON. */
+class NodeFailure {
+  /** The original error name, such as `TypeError`. */
+  readonly name: string;
+  /** The original error message. */
+  readonly message: string;
+  /** The stack trace from the child process, when available. */
+  readonly stack?: string;
+
+  constructor({ name, message, stack }: FailureDetails) {
+    this.name = name;
+    this.message = message;
+    if (stack !== undefined) this.stack = stack;
+  }
+
+  /** Captures the error as it appeared in the failing node. */
+  static fromError(error: Error): NodeFailure {
+    return new NodeFailure(error);
+  }
+
+  /** Recreates a plain Error with the original name, message, and stack trace. */
+  toError(): Error {
+    return Object.assign(new Error(this.message), {
+      name: this.name,
+      stack: this.stack,
+    });
+  }
+}
+
+/** The value a node returned or the reason it failed. */
+type NodeOutput<E = Error> = { value: Value } | { error: E };
+
 /** The file handoff between a single node and its executor. */
 export class NodeStore {
   /** Directory identifying this node to a child process. */
@@ -75,18 +115,24 @@ export class NodeStore {
   }
 
   /** Makes the entire output visible to readers at once. */
-  async writeOutput(value: Value) {
+  async writeOutput(output: NodeOutput) {
     const path = join(this.path, "output", "result.json");
-    await writeFile(`${path}.tmp`, JSON.stringify(value));
+    const record: NodeOutput<NodeFailure> =
+      "error" in output
+        ? { error: NodeFailure.fromError(output.error) }
+        : output;
+    await writeFile(`${path}.tmp`, JSON.stringify(record));
     await rename(`${path}.tmp`, path);
   }
 
-  /** Returns undefined until the writer publishes a JSON value. */
+  /** Returns the node's value or throws its error. Returns undefined until the node publishes either. */
   async readOutput(): Promise<Value | undefined> {
     try {
-      return JSON.parse(
+      const output: NodeOutput<FailureDetails> = JSON.parse(
         await readFile(join(this.path, "output", "result.json"), "utf8"),
       );
+      if ("error" in output) throw new NodeFailure(output.error).toError();
+      return output.value;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw error;

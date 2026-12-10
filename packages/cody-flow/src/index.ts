@@ -72,6 +72,12 @@ export type Node<Args extends Value[], Result extends Value> = (...inputs: Input
 
 /** Instructions and return contract of an agent-backed node. */
 export interface AgentOptions<Args extends Value[], S extends TSchema> {
+  /**
+   * Initial model for each call, written as `provider/model-id`. When unspecified, the backend chooses.
+   * The first slash separates the provider from the model ID, which can contain further slashes.
+   * If the requested model is unavailable, the call fails. The model can still change after startup.
+   */
+  readonly model?: string;
   /** Instructions shared by calls to this agent. */
   readonly systemPrompt: string;
   /** Builds the task message from resolved arguments. */
@@ -109,6 +115,7 @@ class Agent<Args extends Value[], S extends TSchema> implements NodeDefinition<A
     const { store, signal, mux } = context;
     signal.throwIfAborted();
     await store.writeInput({
+      ...(this.options.model === undefined ? {} : { model: this.options.model }),
       systemPrompt: this.options.systemPrompt,
       prompt: this.options.prompt(...inputs),
       returns: this.options.returns,
