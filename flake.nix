@@ -17,8 +17,18 @@
         cody = pkgs.callPackage ./nix/cody.nix {
           inherit activitymap;
           buildInfo = {
-            commitHash = self.rev or (if self ? dirtyRev then pkgs.lib.removeSuffix "-dirty" self.dirtyRev else null);
-            dirty = if self ? rev then false else if self ? dirtyRev then true else null;
+            commitHash =
+              self.rev or (
+                if self ? dirtyRev
+                then pkgs.lib.removeSuffix "-dirty" self.dirtyRev
+                else null
+              );
+            dirty =
+              if self ? rev
+              then false
+              else if self ? dirtyRev
+              then true
+              else null;
           };
         };
       in {
@@ -45,6 +55,7 @@
             pkgs.clippy
             pkgs.stdenv.cc
             pkgs.nixfmt
+            pkgs.vhs
           ];
         };
       }
