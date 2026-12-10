@@ -1,29 +1,25 @@
 # Cody
 
-Cody is a terminal coding assistant built on [Pi](https://pi.dev). Ask it to trace a bug, explain unfamiliar code, or make a change in your repository. The conversation stays readable while it works: related tool calls are grouped, shell commands stay visible, and you can expand the output or inspect an edit before moving on.
+![Cody demo](demos/readme/demo.gif)
 
-## Working with Cody
+Cody is my personal take on agentic harness engineering. It is the harness I
+use every day to work with a coding agent. I built it on [Pi](https://pi.dev)
+because Pi is small enough to adapt to the way I work. Cody is not a
+replacement for Pi. My goal is to carry Pi’s minimalist approach into my own
+**Agentic Development Environment**.
 
-- **Follow a session.** The [status line](packages/cody-statusline/README.md) shows your branch, model, and remaining context. Open the optional [activity map](packages/cody-activitymap/README.md) with `/activity-map` to see recent file reads, commands, and searches.
-- **Check a source.** Ask Cody to [search the web](packages/cody-web-search/README.md) when a question depends on current documentation. Search results include citations so you can check the answer yourself.
-- **Explore a side question.** In Herdr, `/thread` opens a [separate conversation](packages/cody-threads/README.md) in a new tab. Start it with the full history or a short recap, and leave the original session unchanged.
+Most of my work starts with a conversation with the agent. Sometimes that is
+all I need. Other times, I want more structure. Some steps can happen in
+parallel. Others depend on what we learn along the way or on a decision I want
+to make before the agent continues.
 
-## Get started
+Workflows are one way I give the work that structure. A workflow describes how
+the steps fit together and where I want to take part. Each workflow is written
+in code. I can write one myself or ask Cody to draft one, review the plan, and
+follow the work as it happens.
 
-From the repository root, launch Cody with Nix:
-
-```sh
-nix run
-```
-
-No separate Pi installation or configuration file is required. Cody uses your existing Pi credentials; if you haven’t signed in, type `/login`. To return to a saved conversation, run `nix run . -- --session /path/to/session.jsonl`.
-
-## Development
-
-`nix develop` provides the packaged `cody` command and the development tools. To run your working copy or check a change:
-
-```sh
-npm ci
-./bin/cody
-npm run check
-```
+Using Cody every day also teaches me what to change about Cody itself. When I
+find myself solving the same problem across several sessions, a dedicated
+component, an extension, or a new mode might help more than a workflow. I do
+not have to decide that in advance. I want to keep Cody simple enough to change
+it as I learn what works for me.
