@@ -171,6 +171,51 @@ export class TerminalGet extends NativeCommand<Target, Terminal> {
   }
 }
 
+/** Lifecycle facts for a terminal, including one whose program has finished. */
+export interface TerminalState {
+  /** Stable core address. */
+  address: string;
+  /** Actual program lifecycle, independent of application-reported activity. */
+  state: "live" | "finished";
+  /** Program exit code, absent when termination did not produce one. */
+  exit_code?: number | null;
+  /** Backend explanation of termination. */
+  reason?: string | null;
+  /** Recovery fidelity of the terminal screen and history. */
+  screen: string;
+}
+
+/** Reads lifecycle facts without requiring the terminal to remain live. */
+export class TerminalInspect extends NativeCommand<Target, TerminalState> {
+  async execute(run: CommandRunner): Promise<TerminalState> {
+    const terminal = await rpc(run, "terminal.get", { terminal: this.args.id }) as TerminalState;
+    check(terminal?.address === this.args.id &&
+      (terminal.state === "live" || terminal.state === "finished") &&
+      typeof terminal.screen === "string", "Invalid terminal lifecycle response");
+    return terminal;
+  }
+}
+
+/** Recovered screen and requested scrollback, rather than a raw output transcript. */
+export interface TerminalHistory {
+  /** Combined rendered text. */
+  text: string;
+  /** Whether all requested text was recovered. */
+  complete: boolean;
+}
+
+/** Reads bounded scrollback together with the terminal screen, even after exit. */
+export class TerminalRead extends NativeCommand<Target & { lines: number }, TerminalHistory> {
+  async execute(run: CommandRunner): Promise<TerminalHistory> {
+    const result = await rpc(run, "terminal.read", {
+      terminal: this.args.id, lines: this.args.lines,
+    }) as TerminalHistory;
+    check(typeof result?.text === "string" && typeof result.complete === "boolean",
+      "Invalid terminal history response");
+    return result;
+  }
+}
+
 /** Lists core terminal identities and lifecycle states. */
 export class TerminalList extends NativeCommand<
   void,

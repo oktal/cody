@@ -1,8 +1,20 @@
-import { awaitWithContext, BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
+import {
+  awaitWithContext,
+  BACKGROUND_CONTEXT,
+  withAbortSignal,
+} from "@earendil-works/chord/context";
 import { isJsonValue } from "@earendil-works/chord/json";
 import type { Static, TSchema } from "typebox";
 import { registry } from "./registry.ts";
-import type { HerdrMux, Mux, SessionId } from "cody-core";
+import type {
+  CommandResult,
+  CommandSpec,
+  HerdrMux,
+  Mux,
+  SessionId,
+} from "cody-core";
+export type { CommandResult } from "cody-core";
+import { resolve } from "node:path";
 import { validateAgentOutput, type NodeStore } from "./store.ts";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -12,7 +24,13 @@ export { WorkflowEngine } from "./engine.ts";
 export type { WorkflowEngineOptions, WorkflowSource } from "./engine.ts";
 
 /** Concrete data passed into a workflow or exchanged between its tasks. */
-export type Value = string | number | boolean | null | readonly Value[] | { readonly [key: string]: Value };
+export type Value =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly Value[]
+  | { readonly [key: string]: Value };
 
 declare const resultType: unique symbol;
 
@@ -68,7 +86,9 @@ export interface NodeDefinition<Args extends Value[], Result extends Value> {
 }
 
 /** A callable that adds a graph node and returns a reference to its eventual result. */
-export type Node<Args extends Value[], Result extends Value> = (...inputs: Inputs<Args>) => ResultRef<Result>;
+export type Node<Args extends Value[], Result extends Value> = (
+  ...inputs: Inputs<Args>
+) => ResultRef<Result>;
 
 /** Instructions and return contract of an agent-backed node. */
 export interface AgentOptions<Args extends Value[], S extends TSchema> {
@@ -86,23 +106,169 @@ export interface AgentOptions<Args extends Value[], S extends TSchema> {
   readonly returns: S;
 }
 
+/** A literal program invocation and its completion policy for one exec call. */
+export interface ExecOptions {
+  /** Executable path or name resolved by the host. */
+  executable: string;
+  /** Literal arguments, without shell parsing or expansion. */
+  args?: readonly string[];
+  /** Working directory, relative to the workflow execution directory when not absolute. */
+  cwd?: string;
+  /** Whether to forward Cody's current environment before applying explicit overrides. When false or unspecified, the backend supplies the inherited environment. */
+  inheritEnv?: boolean;
+  /** Environment overrides applied after the inherited environment. */
+  env?: Readonly<Record<string, string>>;
+  /** Whether nonzero exit codes fail the node. Defaults to true. */
+  rejectOnNonZeroExit?: boolean;
+  /** Maximum retained tail in UTF-8 bytes, as a positive safe integer. Defaults to 1048576. */
+  maxOutputBytes?: number;
+}
+
+/**
+ * Executes a program in the background and waits for termination
+ */
+class Exec<Args extends Value[]>
+  implements NodeDefinition<Args, CommandResult>
+{
+  /**
+   * Command display name
+   */
+  readonly name: string;
+
+  /**
+   * Builds the command invocation from runtime inputs.
+   */
+  private readonly command: (...inputs: Args) => ExecOptions;
+
+  constructor(name: string, command: (...inputs: Args) => ExecOptions) {
+    this.name = name;
+    this.command = command;
+  }
+
+  async execute(
+    context: ExecutionContext,
+    ...inputs: Args
+  ): Promise<CommandResult> {
+    const { mux, signal } = context;
+    const options = this.command(...inputs);
+    const { maxOutputBytes = 1048576, rejectOnNonZeroExit = true } = options;
+    if (!Number.isSafeInteger(maxOutputBytes) || maxOutputBytes <= 0) {
+      throw new Error("maxOutputBytes must be a positive safe integer");
+    }
+
+    signal.throwIfAborted();
+
+    const command = this.resolveCommand(options, context.cwd);
+    const session = await mux.start(command);
+
+    let result: CommandResult;
+
+    try {
+      signal.throwIfAborted();
+      await this.tryShowSession(context, session);
+      result = await mux.wait(session, { maxOutputBytes, signal });
+    } catch (error) {
+      try {
+        await mux.stop(session);
+      } catch (stopError) {
+        console.warn(
+          `Could not stop command session ${session}. It may still be running.`,
+          stopError,
+        );
+      }
+
+      throw error;
+    }
+
+    if (rejectOnNonZeroExit && result.exitCode !== 0) {
+      throw new Error(
+        `Command '${this.name}' exited with code ${result.exitCode}`,
+      );
+    }
+
+    return result;
+  }
+
+  /** Builds a command with its working directory resolved against the execution directory. */
+  private resolveCommand(
+    options: ExecOptions,
+    executionDirectory: string,
+  ): CommandSpec {
+    const command: CommandSpec = {
+      executable: options.executable,
+      cwd: resolve(executionDirectory, options.cwd ?? "."),
+    };
+
+    if (options.args !== undefined) {
+      command.args = options.args;
+    }
+
+    if (options.inheritEnv !== undefined) {
+      command.inheritEnv = options.inheritEnv;
+    }
+
+    if (options.env !== undefined) {
+      command.env = options.env;
+    }
+
+    return command;
+  }
+
+  /** Attempts to display a session, returning false if unavailable or unsuccessful. */
+  private async tryShowSession(
+    context: ExecutionContext,
+    session: SessionId,
+  ): Promise<boolean> {
+    const { mux } = context;
+
+    if (!mux.show) {
+      return false;
+    }
+
+    try {
+      await mux.show(session, {
+        title: `${context.workflowName}-${this.name}`,
+        group: {
+          key: context.runId,
+          title: context.workflowName,
+        },
+        parent: mux.currentSession,
+      });
+
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 /** A node definition backed by a TypeScript function. */
-class Function<Args extends Value[], Result extends Value> implements NodeDefinition<Args, Result> {
+class Function<Args extends Value[], Result extends Value>
+  implements NodeDefinition<Args, Result>
+{
   readonly name: string;
   private readonly body: (...inputs: Args) => Result | Promise<Result>;
 
-  constructor(name: string, body: (...inputs: Args) => Result | Promise<Result>) {
+  constructor(
+    name: string,
+    body: (...inputs: Args) => Result | Promise<Result>,
+  ) {
     this.name = name;
     this.body = body;
   }
 
   execute(context: ExecutionContext, ...inputs: Args) {
-    return awaitWithContext(Promise.resolve(this.body(...inputs)), withAbortSignal(context.signal, BACKGROUND_CONTEXT));
+    return awaitWithContext(
+      Promise.resolve(this.body(...inputs)),
+      withAbortSignal(context.signal, BACKGROUND_CONTEXT),
+    );
   }
 }
 
 /** A node definition backed by a prompted agent. */
-class Agent<Args extends Value[], S extends TSchema> implements NodeDefinition<Args, Static<S> & Value> {
+class Agent<Args extends Value[], S extends TSchema>
+  implements NodeDefinition<Args, Static<S> & Value>
+{
   readonly name: string;
   readonly options: AgentOptions<Args, S>;
 
@@ -111,11 +277,16 @@ class Agent<Args extends Value[], S extends TSchema> implements NodeDefinition<A
     this.options = Object.freeze({ ...options });
   }
 
-  async execute(context: ExecutionContext, ...inputs: Args): Promise<Static<S> & Value> {
+  async execute(
+    context: ExecutionContext,
+    ...inputs: Args
+  ): Promise<Static<S> & Value> {
     const { store, signal, mux } = context;
     signal.throwIfAborted();
     await store.writeInput({
-      ...(this.options.model === undefined ? {} : { model: this.options.model }),
+      ...(this.options.model === undefined
+        ? {}
+        : { model: this.options.model }),
       systemPrompt: this.options.systemPrompt,
       prompt: this.options.prompt(...inputs),
       returns: this.options.returns,
@@ -136,12 +307,16 @@ class Agent<Args extends Value[], S extends TSchema> implements NodeDefinition<A
           parent: mux.currentSession,
         });
       } catch (error) {
-        console.warn(`Could not show agent ${session}; its execution continues.`, error);
+        console.warn(
+          `Could not show agent ${session}; its execution continues.`,
+          error,
+        );
       }
       return await this.waitForOutput(session, context);
     } catch (error) {
       try {
-        if (await mux.isRunning(session).catch(() => true)) await mux.stop(session);
+        if (await mux.isRunning(session).catch(() => true))
+          await mux.stop(session);
       } catch (stopError) {
         console.warn(`Could not stop ${session}:`, stopError);
       }
@@ -149,15 +324,22 @@ class Agent<Args extends Value[], S extends TSchema> implements NodeDefinition<A
     }
   }
 
-  private async waitForOutput(session: SessionId, { store, mux, signal }: ExecutionContext) {
+  private async waitForOutput(
+    session: SessionId,
+    { store, mux, signal }: ExecutionContext,
+  ) {
     for (;;) {
       signal.throwIfAborted();
       const output = await store.readOutput();
-      if (output !== undefined) return validateAgentOutput(this.options.returns, output);
+      if (output !== undefined)
+        return validateAgentOutput(this.options.returns, output);
       if (!(await mux.isRunning(session))) {
         const last = await store.readOutput();
-        if (last !== undefined) return validateAgentOutput(this.options.returns, last);
-        throw new Error(`Agent '${this.name}' exited without submitting a result`);
+        if (last !== undefined)
+          return validateAgentOutput(this.options.returns, last);
+        throw new Error(
+          `Agent '${this.name}' exited without submitting a result`,
+        );
       }
       await pause(500, undefined, { signal });
     }
@@ -269,21 +451,35 @@ export class PhysicalPlan<Result extends Value> {
 
   constructor(logical: LogicalPlan<Result>, tasks: readonly PlannedTask[]) {
     this.logical = logical;
-    const definitions = new Map(tasks.map((task) => [task.id, task.definition]));
-    this.nodes = Object.freeze(logical.graph.nodes.map((node) =>
-      Object.freeze({ ...node, definition: definitions.get(node.taskId)! }),
-    ));
-    this.roots = Object.freeze(this.nodes.filter((node) => !node.dependencies.length));
-    const dependents = new Map<string, PhysicalNode[]>(this.nodes.map((node) => [node.id, []]));
+    const definitions = new Map(
+      tasks.map((task) => [task.id, task.definition]),
+    );
+    this.nodes = Object.freeze(
+      logical.graph.nodes.map((node) =>
+        Object.freeze({ ...node, definition: definitions.get(node.taskId)! }),
+      ),
+    );
+    this.roots = Object.freeze(
+      this.nodes.filter((node) => !node.dependencies.length),
+    );
+    const dependents = new Map<string, PhysicalNode[]>(
+      this.nodes.map((node) => [node.id, []]),
+    );
     for (const node of this.nodes) {
-      for (const dependency of node.dependencies) dependents.get(dependency)!.push(node);
+      for (const dependency of node.dependencies)
+        dependents.get(dependency)!.push(node);
     }
-    this.dependents = new Map([...dependents].map(([id, nodes]) => [id, Object.freeze(nodes)]));
+    this.dependents = new Map(
+      [...dependents].map(([id, nodes]) => [id, Object.freeze(nodes)]),
+    );
     Object.freeze(this);
   }
 
   /** Executes this prepared graph and returns its selected output. */
-  execute(engine: Pick<WorkflowEngine, "run">, options: { signal?: AbortSignal } = {}): Promise<Result> {
+  execute(
+    engine: Pick<WorkflowEngine, "run">,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<Result> {
     return engine.run(this, options);
   }
 }
@@ -342,7 +538,8 @@ function requireBuild(): BuildContext {
 }
 
 function validateValue(value: unknown): asserts value is Value {
-  if (!isJsonValue(value)) throw new TypeError("Expected a concrete JSON value");
+  if (!isJsonValue(value))
+    throw new TypeError("Expected a concrete JSON value");
 }
 
 function encodeArgument(value: unknown, context: BuildContext): Argument {
@@ -424,6 +621,14 @@ export function agent<Args extends Value[], S extends TSchema>(
   return addNode(new Agent(name, options));
 }
 
+/** Defines a literal command whose synchronous callback runs only with resolved execution inputs. */
+export function exec<Args extends Value[]>(
+  name: string,
+  command: ((...inputs: Args) => ExecOptions) & FixedArgs<Args>,
+): Node<Args, CommandResult> {
+  return addNode(new Exec(name, command));
+}
+
 function addNode<Args extends Value[], Result extends Value>(
   definition: NodeDefinition<Args, Result>,
 ): Node<Args, Result> {
@@ -483,7 +688,10 @@ export function workflow<Args extends Value[], Result extends Value>(
     name,
     build(...args: Args): LogicalPlan<Result> {
       const module = registry.getModule(definition);
-      if (!module) throw new Error("Building a workflow requires its loaded source module");
+      if (!module)
+        throw new Error(
+          "Building a workflow requires its loaded source module",
+        );
       args.forEach(validateValue);
       const context: BuildContext = {
         nodes: [],

@@ -12,7 +12,7 @@ test("agent output is a typed dependency; planning never renders the prompt", as
     workflowDirectories: ["test/fixtures"],
   });
   const workflow = await engine.load({ name: "review" });
-  const { graph } = workflow.build(["change"]).prepare();
+  const { graph } = workflow.build(["change"]);
   const [review, decision] = graph.nodes;
   assert.deepEqual(review?.arguments, [{ kind: "literal", value: ["change"] }]);
   assert.deepEqual(decision?.dependencies, [review?.id]);

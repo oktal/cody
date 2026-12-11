@@ -2,6 +2,8 @@ export { Cody, type CodyOptions } from "./cody.ts";
 export type {
   SessionId,
   CommandSpec,
+  CommandResult,
+  WaitOptions,
   MuxGroup,
   ShowOptions,
   Mux,

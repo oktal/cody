@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
-import { setTimeout as pause } from "node:timers/promises";
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+  awaitWithContext,
+  BACKGROUND_CONTEXT,
+  withAbortSignal,
+  type Context,
+} from "@earendil-works/chord/context";
 import {
   AppList,
   AppStatus,
@@ -10,13 +16,16 @@ import {
   TabRename,
   TerminalFind,
   TerminalGet,
+  TerminalInspect,
+  TerminalRead,
   TerminalKill,
   TerminalList,
   TerminalRun,
   type CommandRunner,
   type Terminal,
+  type TerminalState,
 } from "./commands.ts";
-import type { CommandSpec, Mux, SessionId } from "../index.ts";
+import type { CommandSpec, CommandResult, Mux, SessionId, WaitOptions } from "../index.ts";
 import type { HerdrMuxOptions } from "./types.ts";
 import { HerdrLaunchError, launchWasRejected } from "./launch.ts";
 
@@ -42,6 +51,17 @@ function stableId(prefix: string, ...parts: string[]): string {
 const HC_NAME_MAX_LENGTH = 32;
 const NAME_SEPARATOR = "-";
 const FALLBACK_TASK_NAME = "task";
+const INITIAL_HISTORY_LINES = 128;
+const MAX_HISTORY_LINES = 0xffffffff;
+const TERMINATION_POLL_INTERVAL_MS = 100;
+
+/** Recovered terminal output and whether any content was omitted. */
+interface Output {
+  /** Text recovered from the terminal. */
+  text: string;
+  /** Whether output was omitted or recovery was incomplete. */
+  truncated: boolean;
+}
 
 /** Builds a readable attachment name while preserving the full terminal ID. */
 function attachmentName(title: string | undefined, terminalId: SessionId, viewKey: string): string {
@@ -133,7 +153,7 @@ class HerdrAttachment {
 
       if (hasPane) return;
 
-      await pause(100);
+      await sleep(100);
     }
     throw new MuxPresentationUnavailableError(
       "Attachment placement remains unconfirmed; retry reconciles the existing client",
@@ -165,7 +185,16 @@ function prepareLaunch(command: CommandSpec): CommandSpec {
     checkText(argument, "Argument");
   }
 
-  const env = { ...command.env };
+  const env: Record<string, string> = {};
+  if (command.inheritEnv) {
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined) {
+        env[key] = value;
+      }
+    }
+  }
+  Object.assign(env, command.env);
+
   for (const [key, value] of Object.entries(env)) {
     if (!key || key.includes("=") || key.includes("\0")) {
       throw new Error(`Invalid environment key: ${key}`);
@@ -250,6 +279,136 @@ export class HerdrMux implements Mux {
   async isRunning(session: SessionId): Promise<boolean> {
     const terminals = await new TerminalList().execute(this.run);
     return terminals.some(t => t.address === session && t.state === "live");
+  }
+
+  async wait(
+    session: SessionId,
+    options: WaitOptions = {},
+  ): Promise<CommandResult> {
+    const { signal, maxOutputBytes = 1048576 } = options;
+
+    signal?.throwIfAborted();
+
+    if (!localId(session)) {
+      throw new Error("A local Herdr session ID is required");
+    }
+
+    if (!Number.isSafeInteger(maxOutputBytes) || maxOutputBytes <= 0) {
+      throw new Error("maxOutputBytes must be a positive safe integer");
+    }
+
+    const context = signal
+      ? withAbortSignal(signal, BACKGROUND_CONTEXT)
+      : BACKGROUND_CONTEXT;
+
+    const terminal = await this.waitForTermination(session, context);
+    const output = await this.readOutput(session, maxOutputBytes, context);
+
+    return {
+      output: output.text,
+      exitCode: terminal.exit_code,
+      truncated: terminal.screen !== "exact" || output.truncated,
+    };
+  }
+
+  /** Waits for program termination and validates the reported exit code. */
+  private async waitForTermination(
+    session: SessionId,
+    context: Context,
+  ): Promise<TerminalState & { exit_code: number }> {
+    while (true) {
+      context.abortSignal?.throwIfAborted();
+
+      const terminal = await awaitWithContext(
+        new TerminalInspect({ id: session }).execute(this.run),
+        context,
+      );
+
+      if (terminal.state === "finished") {
+        const exitCode = terminal.exit_code;
+
+        if (typeof exitCode !== "number" || !Number.isInteger(exitCode)) {
+          const reason = terminal.reason ?? "unknown";
+
+          throw new Error(
+            `Session ${session} terminated without an exit code (${reason})`,
+          );
+        }
+
+        return { ...terminal, exit_code: exitCode };
+      }
+
+      await sleep(TERMINATION_POLL_INTERVAL_MS, undefined, {
+        signal: context.abortSignal,
+      });
+    }
+  }
+
+  /** Reads terminal output, retaining its end when it exceeds the byte limit. */
+  private async readOutput(
+    session: SessionId,
+    maxOutputBytes: number,
+    context: Context,
+  ): Promise<Output> {
+    let requestedLines = INITIAL_HISTORY_LINES;
+    let previousText: string | undefined;
+    let recoveryIncomplete = false;
+
+    while (true) {
+      context.abortSignal?.throwIfAborted();
+
+      const history = await awaitWithContext(
+        new TerminalRead({
+          id: session,
+          lines: requestedLines,
+        }).execute(this.run),
+        context,
+      );
+
+      if (!history.complete) {
+        recoveryIncomplete = true;
+      }
+
+      const output = this.truncateOutput(history.text, maxOutputBytes);
+
+      if (output.truncated) {
+        return output;
+      }
+
+      if (requestedLines === MAX_HISTORY_LINES) {
+        return {
+          text: output.text,
+          truncated: true,
+        };
+      }
+
+      if (history.text === previousText) {
+        return {
+          text: output.text,
+          truncated: recoveryIncomplete,
+        };
+      }
+
+      previousText = history.text;
+      requestedLines = Math.min(
+        requestedLines * 2,
+        MAX_HISTORY_LINES,
+      );
+    }
+  }
+
+  /** Retains the end of output when it exceeds the byte limit. */
+  private truncateOutput(text: string, maxBytes: number): Output {
+    const bytes = Buffer.from(text, "utf8");
+
+    if (bytes.length <= maxBytes) {
+      return { text, truncated: false };
+    }
+
+    return {
+      text: bytes.subarray(-maxBytes).toString("utf8"),
+      truncated: true,
+    };
   }
 
   async stop(session: SessionId): Promise<void> {

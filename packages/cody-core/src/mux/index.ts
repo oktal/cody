@@ -11,8 +11,28 @@ export interface CommandSpec {
   args?: readonly string[];
   /** Absolute working directory of the program. */
   cwd: string;
-  /** Environment overrides layered over the host's inherited environment. */
+  /** Whether to forward Cody's current environment before applying explicit overrides. When false or unspecified, the backend supplies the inherited environment. */
+  inheritEnv?: boolean;
+  /** Environment overrides applied after the inherited environment. */
   env?: Readonly<Record<string, string>>;
+}
+
+/** Combined terminal screen/history text and the exit status of a completed program, not a byte-exact transcript. */
+export type CommandResult = {
+  /** Retained tail of the terminal's combined output. */
+  output: string;
+  /** Program exit code; abnormal termination without a code is an error. */
+  exitCode: number;
+  /** Output was omitted by the byte limit or is known to be incompletely recovered. */
+  truncated: boolean;
+};
+
+/** Output retention and cancellation for waiting on a program's termination. */
+export interface WaitOptions {
+  /** Maximum retained UTF-8 bytes, as a positive safe integer. Defaults to 1048576. */
+  maxOutputBytes?: number;
+  /** Cancellation of this wait, without implicitly stopping the program. */
+  signal?: AbortSignal;
 }
 
 /** A presentation group shared by sessions belonging to one run. */
@@ -46,6 +66,8 @@ export interface Mux {
   start(command: CommandSpec): Promise<SessionId>;
   /** Presents an existing session without restarting its program, when presentation is available. */
   show?(session: SessionId, options?: ShowOptions): Promise<void>;
+  /** Waits for actual termination, including already-finished sessions; nonzero exit codes are results. */
+  wait(session: SessionId, options?: WaitOptions): Promise<CommandResult>;
   /** Ends the program hosted by a session, independently of its presentation. */
   stop(session: SessionId): Promise<void>;
 }

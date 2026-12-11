@@ -1,29 +1,32 @@
-import { execFile } from "node:child_process";
 import { copyFile, mkdtemp, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { promisify } from "node:util";
-import { agent, fn, workflow } from "cody-flow";
+import { agent, exec, fn, workflow, type CommandResult } from "cody-flow";
 import { Type } from "typebox";
 
-const exec = promisify(execFile);
-
-const recordDemo = fn("Record", async () => {
-  const root = resolve(".");
+const prepareRecording = fn("Prepare", async () => {
   const directory = await mkdtemp(join(tmpdir(), "cody-demo-"));
-  const gif = join(directory, "demo.gif");
-  await exec("vhs", ["demos/readme/demo.tape", "--output", gif], {
-    cwd: root,
-    env: { ...process.env, PI_SKIP_VERSION_CHECK: "1" },
-    timeout: 300_000,
-  });
-
-  if ((await stat(gif)).size === 0) {
-    throw new Error(`VHS produced an empty recording: ${gif}`);
-  }
-  return gif;
+  return join(directory, "demo.gif");
 });
 
+const recordDemo = exec("Record", (gif: string) => ({
+  executable: "vhs",
+  inheritEnv: true,
+  args: ["demos/readme/demo.tape", "--output", gif],
+  env: { PI_SKIP_VERSION_CHECK: "1" },
+}));
+
+const validateRecording = fn(
+  "Validate",
+  async (gif: string, _recording: CommandResult) => {
+    if ((await stat(gif)).size === 0) {
+      throw new Error(`VHS produced an empty recording: ${gif}`);
+    }
+    return gif;
+  },
+);
+
+/** Presentation assessment of a candidate README demo recording. */
 type ReviewResult = {
   status: "ready" | "needs-retake" | "could-not-inspect";
   summary: string;
@@ -58,6 +61,8 @@ const finalize = fn("Publish", async (gif: string, result: ReviewResult) => {
 });
 
 export default workflow("Record Cody demo", () => {
-  const gif = recordDemo();
+  const candidate = prepareRecording();
+  const recording = recordDemo(candidate);
+  const gif = validateRecording(candidate, recording);
   return finalize(gif, review(gif));
 });
