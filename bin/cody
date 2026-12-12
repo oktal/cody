@@ -3,17 +3,24 @@ import { resolve } from "node:path";
 import { version, commitHash, dirty } from "../lib/cody/build-info.mjs";
 import { Cody } from "../lib/cody/cody.mjs";
 
-const help = `Usage: cody [--session FILE]
+const help = `Usage: cody [--session FILE] [--extension PATH]...
 
 Start Cody's interactive coding assistant using existing Pi credentials and settings.
 
   --help, -h       Show help
   --version, -v    Show build version
   --session FILE  Open a saved session without starting a turn
+  --extension PATH, -e PATH
+                   Load an additional extension; may be repeated
 `;
 
 function parseArgs(args) {
-  const options = { session: undefined, help: false, version: false };
+  const options = {
+    session: undefined,
+    extensions: [],
+    help: false,
+    version: false,
+  };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "--help" || arg === "-h") options.help = true;
@@ -24,6 +31,12 @@ function parseArgs(args) {
         throw new Error("--session requires one file path");
       }
       options.session = resolve(file);
+    } else if (arg === "--extension" || arg === "-e") {
+      const path = args[++i];
+      if (!path || path.startsWith("-")) {
+        throw new Error(`${arg} requires an extension path`);
+      }
+      options.extensions.push(resolve(path));
     } else throw new Error(`Unknown argument: ${arg}. Use --help.`);
   }
   return options;
@@ -38,7 +51,10 @@ async function main(args) {
       : "";
     return void process.stdout.write(`cody ${version}${revision}\n`);
   }
-  await new Cody({ session: options.session }).run();
+  await new Cody({
+    session: options.session,
+    extensions: options.extensions,
+  }).run();
 }
 
 main(process.argv.slice(2)).catch((error) => {
