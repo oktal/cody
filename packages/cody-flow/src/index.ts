@@ -5,6 +5,7 @@ import {
 } from "@earendil-works/chord/context";
 import { isJsonValue } from "@earendil-works/chord/json";
 import type { Static, TSchema } from "typebox";
+import { inheritedExtensionArgs } from "./extension-args.ts";
 import { registry } from "./registry.ts";
 import type {
   CommandResult,
@@ -294,7 +295,10 @@ class Agent<Args extends Value[], S extends TSchema>
     signal.throwIfAborted();
     const session = await mux.start({
       executable: process.execPath,
-      args: [fileURLToPath(new URL("../../../bin/cody", import.meta.url))],
+      args: [
+        fileURLToPath(new URL("../../../bin/cody", import.meta.url)),
+        ...inheritedExtensionArgs(process.argv.slice(2)),
+      ],
       cwd: context.cwd,
       env: { CODY_FLOW_NODE_DIR: store.path },
     });
