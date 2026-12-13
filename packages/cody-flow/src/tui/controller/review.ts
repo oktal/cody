@@ -1,4 +1,4 @@
-import type { LogicalPlan, Value, WorkflowEngine } from "cody-flow";
+import type { LogicalPlan, RunOptions, Value, WorkflowEngine } from "cody-flow";
 
 /** Manages the single workflow plan currently awaiting approval. */
 export class ReviewController {
@@ -23,7 +23,7 @@ export class ReviewController {
   }
 
   /** Runs the displayed plan and returns its output. Stale or repeated approvals reject. */
-  async approve<Result extends Value>(plan: LogicalPlan<Result>, options: { signal?: AbortSignal } = {}): Promise<Result> {
+  async approve<Result extends Value>(plan: LogicalPlan<Result>, options: RunOptions = {}): Promise<Result> {
     if (this.pending !== plan) throw new Error("Plan is not awaiting approval");
     this.pending = undefined;
     return plan.prepare().execute(this.engine, options);

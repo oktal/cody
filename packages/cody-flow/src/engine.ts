@@ -12,7 +12,13 @@ import { createJiti } from "jiti";
 import * as typebox from "typebox";
 import { HerdrMux } from "cody-core";
 import * as codyFlow from "./index.ts";
-import type { ExecutionContext, PhysicalPlan, Value, Workflow } from "./index.ts";
+import type {
+  ExecutionContext,
+  PhysicalPlan,
+  RunOptions,
+  Value,
+  Workflow,
+} from "./index.ts";
 import { registry } from "./registry.ts";
 import { Execution } from "./execution.ts";
 
@@ -76,7 +82,8 @@ export class WorkflowEngine implements AsyncDisposable {
       throw new TypeError("Workflow project root must be an absolute path");
     }
     this.projectRoot = options.projectRoot;
-    this.mux = options.mux ?? new HerdrMux({ headless: !process.env.HC_TERMINAL_ID });
+    this.mux =
+      options.mux ?? new HerdrMux({ headless: !process.env.HC_TERMINAL_ID });
     this.storage = options.storage;
     this.workflowDirectories = (options.workflowDirectories ?? []).map(
       (directory) => resolve(this.projectRoot, directory),
@@ -116,7 +123,10 @@ export class WorkflowEngine implements AsyncDisposable {
    * Executes a physical plan and persists its progress.
    * Returns the workflow's output, or rejects when execution cannot complete.
    */
-  async run<Result extends Value>(plan: PhysicalPlan<Result>, options: { signal?: AbortSignal } = {}): Promise<Result> {
+  async run<Result extends Value>(
+    plan: PhysicalPlan<Result>,
+    options: RunOptions = {},
+  ): Promise<Result> {
     options.signal?.throwIfAborted();
     if (this.closePromise) throw new Error("Workflow engine is closed");
     const harness = await this.openHarness();
@@ -127,7 +137,7 @@ export class WorkflowEngine implements AsyncDisposable {
       this.projectRoot,
       this.mux,
     );
-    return await execution.run(options.signal);
+    return await execution.run(options);
   }
 
   /** Opens the shared execution Harness and returns it. */

@@ -3,11 +3,19 @@ import {
   BACKGROUND_CONTEXT,
   withAbortSignal,
 } from "@earendil-works/chord/context";
-import { isJsonValue } from "@earendil-works/chord/json";
 import type { Static, TSchema } from "typebox";
+import {
+  declareMatch,
+  declareTask,
+  runBuild,
+  validateValue,
+  type PlannedTask,
+} from "./build.ts";
 import { inheritedExtensionArgs } from "./extension-args.ts";
 import { registry } from "./registry.ts";
+import type { AsValue, TBranches } from "./type.ts";
 import type {
+  CodyTypeError,
   CommandResult,
   CommandSpec,
   HerdrMux,
@@ -22,6 +30,8 @@ import { fileURLToPath } from "node:url";
 
 import type { WorkflowEngine } from "./engine.ts";
 export { WorkflowEngine } from "./engine.ts";
+export { Type } from "./type.ts";
+export type { BranchCase, Static, TSchema } from "./type.ts";
 export type { WorkflowEngineOptions, WorkflowSource } from "./engine.ts";
 
 /** Concrete data passed into a workflow or exchanged between its tasks. */
@@ -39,6 +49,34 @@ declare const resultType: unique symbol;
 export interface ResultRef<T extends Value> {
   /** Carries the eventual result type for TypeScript; no value is stored here at runtime. */
   readonly [resultType]: T;
+}
+
+declare const casesType: unique symbol;
+
+/**
+ * The value that selects one case of a match: an object with exactly one key, the case name, whose
+ * value is that case's payload.
+ *
+ * How it works, following `C = { fix: number; skip: null }`:
+ *
+ * 1. The mapped type turns each case into a one-key object.
+ *    Example: `{ fix: { readonly fix: number }; skip: { readonly skip: null } }`.
+ * 2. `[keyof C & string]` reads those objects as one union.
+ *    Example: `{ readonly fix: number } | { readonly skip: null }`.
+ */
+export type Branch<C extends Record<string, Value>> = {
+  [K in keyof C & string]: { readonly [P in K]: C[K] };
+}[keyof C & string];
+
+/**
+ * A reference to the result of a task call that chooses a case, such as a `branch()` function
+ * or an agent returning `Type.Branches`. It carries the payload type of every case so `match`
+ * can give each case function its payload.
+ */
+export interface BranchRef<C extends Record<string, Value>>
+  extends ResultRef<Branch<C>> {
+  /** Carries the payload type of each case for TypeScript; no value is stored here at runtime. */
+  readonly [casesType]: C;
 }
 
 /**
@@ -268,7 +306,7 @@ class Function<Args extends Value[], Result extends Value>
 
 /** A node definition backed by a prompted agent. */
 class Agent<Args extends Value[], S extends TSchema>
-  implements NodeDefinition<Args, Static<S> & Value>
+  implements NodeDefinition<Args, AsValue<Static<S>>>
 {
   readonly name: string;
   readonly options: AgentOptions<Args, S>;
@@ -281,7 +319,7 @@ class Agent<Args extends Value[], S extends TSchema>
   async execute(
     context: ExecutionContext,
     ...inputs: Args
-  ): Promise<Static<S> & Value> {
+  ): Promise<AsValue<Static<S>>> {
     const { store, signal, mux } = context;
     signal.throwIfAborted();
     await store.writeInput({
@@ -367,6 +405,12 @@ export type Argument =
       readonly kind: "reference";
       /** Identifies the call whose result supplies this value. */
       readonly nodeId: string;
+    }
+  | {
+      /** The value is the payload of the branch that a match selects when the graph runs. */
+      readonly kind: "binding";
+      /** Identifies the match whose selected branch supplies the payload; valid only inside that match's cases. */
+      readonly matchId: string;
     };
 
 /**
@@ -375,6 +419,8 @@ export type Argument =
  * Using one call’s result in multiple places does not create another node for that call.
  */
 export interface TaskNode {
+  /** Distinguishes a task call from a match. */
+  readonly kind: "task";
   /** The declared display name of the invoked task; names need not be unique. */
   readonly name: string;
   /** Identifies this particular call within the graph. */
@@ -383,21 +429,65 @@ export interface TaskNode {
   readonly taskId: string;
   /** Inputs in parameter order, including repeated references to the same result. */
   readonly arguments: readonly Argument[];
-  /** Calls whose results are required. Using one result twice adds only one dependency. */
+  /** Calls whose results are required. Using one result twice adds only one dependency; bindings add none. */
   readonly dependencies: readonly string[];
 }
 
+/** The calls declared inside one case of a match, and the value that case produces. */
+export interface Subgraph {
+  /** Calls declared in this case, including matches nested in it. They run only if the case is selected. */
+  readonly nodes: readonly GraphNode[];
+  /** The value the match takes when this case is selected, encoded like a workflow output. */
+  readonly output: Argument;
+}
+
 /**
- * The complete plan of task calls for one workflow build.
- * Each node represents one call, even when several calls use the same function.
+ * A choice among subgraphs declared in advance, made when the workflow runs.
+ * A `when` is a match on a boolean with the cases `true` and `false`.
+ */
+export interface MatchNode {
+  /** Distinguishes a match from a task call. */
+  readonly kind: "match";
+  /** Identifies this match within the graph; IDs are shared with task calls. */
+  readonly id: string;
+  /** Which authoring function declared the match, so a review can label it. */
+  readonly display: "match" | "when";
+  /** Always a reference: a key known while building is rejected. */
+  readonly key: Argument;
+  /** The declared cases in declaration order, keyed by case name. The record has no prototype. */
+  readonly cases: Readonly<Record<string, Subgraph>>;
+  /** The call that produces the key. The choice waits for nothing else. */
+  readonly dependencies: readonly string[];
+}
+
+/** One entry in a plan graph: a task call or a choice among subgraphs. */
+export type GraphNode = TaskNode | MatchNode;
+
+/**
+ * The complete plan of calls for one workflow build.
+ * Each task node represents one call, even when several calls use the same function.
  * An edge means one call needs another’s result. If two calls need the same result,
  * both depend on the same node. Calls remain in the graph even if their results are unused.
  */
 export interface Graph {
-  /** All declared calls, including those whose results the workflow does not return. */
-  readonly nodes: readonly TaskNode[];
+  /** The top-level calls, including those whose results the workflow does not return. Calls inside cases are reached through their match. */
+  readonly nodes: readonly GraphNode[];
   /** The selected workflow output, encoded as a literal or a producing call's ID. */
   readonly output: Argument;
+}
+
+/** Returns every node of the graph, including those inside cases, in ID order. */
+export function graphNodes(graph: Pick<Graph, "nodes">): GraphNode[] {
+  const all: GraphNode[] = [];
+  const visit = (nodes: readonly GraphNode[]) => {
+    for (const node of nodes) {
+      all.push(node);
+      if (node.kind === "match")
+        for (const subgraph of Object.values(node.cases)) visit(subgraph.nodes);
+    }
+  };
+  visit(graph.nodes);
+  return all;
 }
 
 /**
@@ -428,43 +518,135 @@ export interface WorkflowModule {
   readonly filename: string;
 }
 
-/** A task definition associated with its identifier in a plan. */
-interface PlannedTask {
-  /** The identifier used by graph nodes to refer to this task. */
-  readonly id: string;
-  /** The task's display name and executable function. */
+/** One planned task call bound to its executable definition. */
+export interface PhysicalTask extends TaskNode {
+  /** The reusable work invoked by this call. */
   readonly definition: NodeDefinition<never, Value>;
 }
 
-/** One planned call bound to its executable definition. */
-export interface PhysicalNode extends TaskNode {
-  /** The reusable work invoked by this call. */
-  readonly definition: NodeDefinition<never, Value>;
+/** A planned call that is ready to execute, or a choice among planned subgraphs. */
+export type PhysicalNode = PhysicalTask | MatchNode;
+
+/** Identifies the case of a match that a node is declared in. */
+export interface CaseScope {
+  /** The match whose case contains the node. */
+  readonly matchId: string;
+  /** The name of that case. */
+  readonly case: string;
+}
+
+/** A progress notification from a running workflow. */
+export type RunEvent =
+  | {
+      /** A task call began executing. */
+      readonly kind: "task.started";
+      /** Identifies the task call that started. */
+      readonly nodeId: string;
+    }
+  | {
+      /** A task call finished with a result. */
+      readonly kind: "task.completed";
+      /** Identifies the task call that completed. */
+      readonly nodeId: string;
+    }
+  | {
+      /** A task call finished with an error. */
+      readonly kind: "task.failed";
+      /** Identifies the task call that failed. */
+      readonly nodeId: string;
+      /** Why the call failed. */
+      readonly message: string;
+    }
+  | {
+      /** A match chose one of its cases. */
+      readonly kind: "branch.selected";
+      /** Identifies the match that chose a case. */
+      readonly nodeId: string;
+      /** The name of the case the match chose. */
+      readonly case: string;
+    }
+  | {
+      /** A case of a match was not chosen, so its calls will not run. */
+      readonly kind: "branch.skipped";
+      /** Identifies the match that left a case unchosen. */
+      readonly nodeId: string;
+      /** The name of a case the match did not choose; its calls will not run. */
+      readonly case: string;
+    }
+  | {
+      /** The workflow finished with its output. */
+      readonly kind: "run.completed";
+    }
+  | {
+      /** The workflow stopped because a call failed or a match could not choose. */
+      readonly kind: "run.failed";
+      /** Identifies the call or match that stopped the run. */
+      readonly nodeId: string;
+      /** Why the run stopped. */
+      readonly message: string;
+    };
+
+/**
+ * Receives progress as a workflow runs. Each event is delivered synchronously after
+ * the corresponding record is saved. A listener that throws is logged and does not affect the run.
+ */
+export type RunEventListener = (event: RunEvent) => void;
+
+/** Options shared by the ways of running a plan. */
+export interface RunOptions {
+  /** Cancels the run when aborted. */
+  readonly signal?: AbortSignal;
+  /** Receives progress events. */
+  readonly onEvent?: RunEventListener;
 }
 
 /** A bound workflow graph with scheduling indexes prepared before execution. */
 export class PhysicalPlan<Result extends Value> {
   /** The source, inputs, and graph selected for execution. */
   readonly logical: LogicalPlan<Result>;
-  /** Calls bound to their executable definitions, in declaration order. */
+  /** Every call in all cases, in ID order; task calls are bound to their executable definitions. */
   readonly nodes: readonly PhysicalNode[];
-  /** Calls with no dependencies, ready when execution starts. */
+  /** Top-level calls with no dependencies, ready when execution starts. Calls inside cases start only once their case is selected. */
   readonly roots: readonly PhysicalNode[];
-  /** Direct consumers of each call's result, indexed by producing call ID. */
+  /** Direct consumers of each call's result, indexed by producing call ID. Includes calls inside cases. */
   readonly dependents: ReadonlyMap<string, readonly PhysicalNode[]>;
+  /** Every call, indexed by ID. */
+  readonly byId: ReadonlyMap<string, PhysicalNode>;
+  /** The case that declares each call, indexed by call ID. Top-level calls have no entry. */
+  readonly scopes: ReadonlyMap<string, CaseScope>;
 
   constructor(logical: LogicalPlan<Result>, tasks: readonly PlannedTask[]) {
     this.logical = logical;
     const definitions = new Map(
       tasks.map((task) => [task.id, task.definition]),
     );
+    const bound = new Map<string, PhysicalNode>();
+    const scopes = new Map<string, CaseScope>();
+    const bind = (nodes: readonly GraphNode[], scope?: CaseScope) => {
+      for (const node of nodes) {
+        bound.set(
+          node.id,
+          node.kind === "task"
+            ? Object.freeze({
+                ...node,
+                definition: definitions.get(node.taskId)!,
+              })
+            : node,
+        );
+        if (scope) scopes.set(node.id, Object.freeze(scope));
+        if (node.kind === "match")
+          for (const [name, subgraph] of Object.entries(node.cases))
+            bind(subgraph.nodes, { matchId: node.id, case: name });
+      }
+    };
+    bind(logical.graph.nodes);
     this.nodes = Object.freeze(
-      logical.graph.nodes.map((node) =>
-        Object.freeze({ ...node, definition: definitions.get(node.taskId)! }),
-      ),
+      graphNodes(logical.graph).map((node) => bound.get(node.id)!),
     );
     this.roots = Object.freeze(
-      this.nodes.filter((node) => !node.dependencies.length),
+      this.nodes.filter(
+        (node) => !scopes.has(node.id) && !node.dependencies.length,
+      ),
     );
     const dependents = new Map<string, PhysicalNode[]>(
       this.nodes.map((node) => [node.id, []]),
@@ -476,13 +658,15 @@ export class PhysicalPlan<Result extends Value> {
     this.dependents = new Map(
       [...dependents].map(([id, nodes]) => [id, Object.freeze(nodes)]),
     );
+    this.byId = bound;
+    this.scopes = scopes;
     Object.freeze(this);
   }
 
   /** Executes this prepared graph and returns its selected output. */
   execute(
     engine: Pick<WorkflowEngine, "run">,
-    options: { signal?: AbortSignal } = {},
+    options: RunOptions = {},
   ): Promise<Result> {
     return engine.run(this, options);
   }
@@ -503,98 +687,6 @@ export interface Workflow<Args extends Value[], Result extends Value> {
 }
 
 /**
- * Collects the task calls made during a single workflow build.
- * Each build has its own context, so even two builds of the same workflow
- * keep their nodes and result references separate.
- */
-interface BuildContext {
-  /** Calls collected so far, in declaration order rather than execution order. */
-  readonly nodes: TaskNode[];
-  /** Maps each definition object to its ID so repeated calls share one entry. */
-  readonly taskIds: Map<object, string>;
-  /** Definitions collected for the plan under construction. */
-  readonly tasks: {
-    /** ID assigned when the definition is first used in this build. */
-    id: string;
-    /** The definition shared by calls with this task ID. */
-    definition: NodeDefinition<never, Value>;
-  }[];
-}
-
-/**
- * Identifies the build and node that produced a result reference.
- * Node IDs are local to a build: two builds can both contain `node-1` without
- * their results being interchangeable.
- */
-interface ReferenceOwner {
-  /** The build in which this reference is valid. */
-  readonly context: BuildContext;
-  /** The call within that build whose result the reference denotes. */
-  readonly nodeId: string;
-}
-
-const referenceOwners = new WeakMap<object, ReferenceOwner>();
-let activeBuild: BuildContext | undefined;
-
-function requireBuild(): BuildContext {
-  if (!activeBuild) throw new Error("Task calls require a workflow build");
-  return activeBuild;
-}
-
-function validateValue(value: unknown): asserts value is Value {
-  if (!isJsonValue(value))
-    throw new TypeError("Expected a concrete JSON value");
-}
-
-function encodeArgument(value: unknown, context: BuildContext): Argument {
-  if (typeof value === "object" && value !== null) {
-    const owner = referenceOwners.get(value);
-    if (owner) {
-      if (owner.context !== context) {
-        throw new Error("Result reference belongs to another workflow build");
-      }
-      return Object.freeze({
-        kind: "reference",
-        nodeId: owner.nodeId,
-      });
-    }
-  }
-  validateValue(value);
-  return Object.freeze({ kind: "literal", value });
-}
-
-function createReference<Result extends Value>(
-  context: BuildContext,
-  nodeId: string,
-): ResultRef<Result> {
-  // During planning, this object is a placeholder for the value the node will produce.
-  // Converting it to a string or number would use it before that value is available.
-  const placeholder = Object.freeze(
-    Object.create(null, {
-      [Symbol.toPrimitive]: {
-        value() {
-          throw new TypeError("A result reference is not a concrete value");
-        },
-      },
-    }),
-  ) as ResultRef<Result>;
-  referenceOwners.set(placeholder, { context, nodeId });
-  return placeholder;
-}
-
-function registerDefinition(
-  definition: NodeDefinition<never, Value>,
-  context: BuildContext,
-): string {
-  const existingId = context.taskIds.get(definition);
-  if (existingId) return existingId;
-  const id = `task-${context.tasks.length + 1}`;
-  context.taskIds.set(definition, id);
-  context.tasks.push(Object.freeze({ id, definition }));
-  return id;
-}
-
-/**
  * Defines reusable work as a function that receives concrete inputs.
  * Calling the returned task during a workflow build adds one node without running
  * the body. The call returns a placeholder for its result, even if the body is async.
@@ -610,18 +702,160 @@ function registerDefinition(
  * });
  * ```
  */
+export function fn<Args extends Value[], C extends Record<string, Value>>(
+  name: string,
+  body: BranchBody<Args, C>,
+): (...inputs: Inputs<Args>) => BranchRef<C>;
 export function fn<Args extends Value[], Result extends Value>(
   name: string,
   body: ((...args: Args) => Result | Promise<Result>) & FixedArgs<Args>,
-): Node<Args, Result> {
+): Node<Args, Result>;
+export function fn(
+  name: string,
+  body: (...args: Value[]) => Value | Promise<Value>,
+): unknown {
   return addNode(new Function(name, body));
 }
 
+/**
+ * The non-optional keys of an object type, as a union. For `{ fix: number; note?: string }` this
+ * is `"fix"`. For `{}` it is `never`.
+ *
+ * How it works, following `T = { fix: number; note?: string }`:
+ *
+ * 1. It goes through every key `K` of `T`, and `Pick<T, K>` builds an object type with only that key.
+ *    Example: `Pick<T, "fix">` is `{ fix: number }`, and `Pick<T, "note">` is `{ note?: string }`.
+ * 2. Each optional key becomes `never`, and each other key becomes its own name. To tell them apart,
+ *    it checks whether `{}`, an object with no keys, is a valid value of the one-key type. It is
+ *    valid only when the key is optional, because only an optional key can be left out.
+ *    Example: `{}` is a valid `{ note?: string }` but not a valid `{ fix: number }`, which gives
+ *    `{ fix: "fix"; note: never }`.
+ * 3. `-?` stops optional keys from adding `undefined` to the result.
+ *    Example: without it, the previous step would give `{ fix: "fix"; note?: never }`, and reading
+ *    `note` would produce `undefined`.
+ * 4. `[keyof T]` reads all the results as one union. `never` disappears from a union, so only the
+ *    non-optional names remain.
+ *    Example: reading `fix` and `note` gives `"fix" | never`, which is `"fix"`.
+ * 5. `& string` drops number and symbol keys, since case names are strings.
+ *    Example: for `{ 0: number; fix: number }` it keeps `"fix"` and drops `0`.
+ */
+type RequiredKeys<T> = {
+  [Key in keyof T]-?: {} extends Pick<T, Key> ? never : Key;
+}[keyof T] &
+  string;
+
+/**
+ * `never` when an object type has exactly one non-optional key, and some other type otherwise.
+ *
+ * How it works:
+ *
+ * 1. An object with no non-optional keys gives `true`.
+ *    Example: `NotSingleKey<{}>` is `true`.
+ * 2. Otherwise each non-optional key maps to the other non-optional keys.
+ *    Example: `{ fix: number }` gives `{ fix: never }`, and `{ a: 1; b: 2 }` gives
+ *    `{ a: "b"; b: "a" }`.
+ * 3. Reading those values as one union gives `never` only when there was a single key.
+ *    Example: `{ fix: never }` gives `never`, and `{ a: "b"; b: "a" }` gives `"a" | "b"`.
+ */
+type NotSingleKey<T> =
+  RequiredKeys<T> extends never
+    ? true
+    : { [K in RequiredKeys<T>]: Exclude<RequiredKeys<T>, K> }[RequiredKeys<T>];
+
+/**
+ * Accepts a `branch()` body only when every result has exactly one non-optional key. On success it
+ * is `unknown`, and intersecting the body with `unknown` leaves it unchanged. Otherwise it is a
+ * compile error that names the problem.
+ *
+ * How it works, following the body `n > 0 ? { fix: n } : { report: null }`, which TypeScript types
+ * as `{ fix: number; report?: undefined } | { fix?: undefined; report: null }`:
+ *
+ * 1. `R extends unknown ? NotSingleKey<R> : never` checks each member of the union separately.
+ *    This matters because `keyof` on a whole union keeps only the keys every member shares.
+ *    Example: the first member gives `never` (only `fix` is non-optional), and so does the second
+ *    (only `report` is).
+ * 2. The body is accepted when the combined result is `never`.
+ *    Example: `never | never` is `never`, so the body above is accepted.
+ *    In contrast, `{ fix: number } | { a: 1; b: 2 }` gives `never | "a" | "b"`, which is
+ *    `"a" | "b"`, so that body is rejected.
+ */
+type ValidateBranchResults<R> = (
+  R extends unknown ? NotSingleKey<R> : never
+) extends never
+  ? unknown
+  : CodyTypeError<"a branch body must return objects with exactly one key, such as { fix: payload }">;
+
+/**
+ * The case record of a `branch()` body's results: each result's non-optional key, mapped to that
+ * key's payload. For `{ fix: number; report?: undefined } | { fix?: undefined; report: null }` it is
+ * `{ fix: number; report: null }`.
+ *
+ * How it works, following that union:
+ *
+ * 1. `[M in R as …]` goes through each member of the union `R`.
+ *    Example: `M` is first `{ fix: number; report?: undefined }`, then
+ *    `{ fix?: undefined; report: null }`.
+ * 2. `as RequiredKeys<M>` names the property after that member's non-optional key.
+ *    Example: the first member gives `fix`, and the second gives `report`.
+ * 3. `M[RequiredKeys<M> & keyof M]` reads that key's payload. `& keyof M` only tells TypeScript
+ *    that the key exists on `M`.
+ *    Example: the result is `{ fix: number; report: null }`.
+ */
+type CasesOf<R> = {
+  [M in R as RequiredKeys<M>]: M[RequiredKeys<M> & keyof M];
+};
+
+/** A function body marked by `branch()`, which also records the payload type of each case it can choose. */
+export interface BranchBody<
+  Args extends Value[],
+  C extends Record<string, Value>,
+> {
+  /** Computes the chosen case and its payload from resolved inputs. */
+  (...args: Args): Branch<C> | Promise<Branch<C>>;
+  /** Carries the payload type of each case for TypeScript; no value is stored here at runtime. */
+  readonly [casesType]: C;
+}
+
+/**
+ * Marks a function body as choosing a branch: each result is an object with exactly one key,
+ * the name of the case, whose value is that case's payload. Pass the result to `fn`, then give
+ * the call to `match`.
+ *
+ * Only required keys count, so the result type is the same whether or not
+ * `exactOptionalPropertyTypes` is enabled. A body whose result type has any other shape is a
+ * compile error. A result that still has another shape at run time is rejected by the `match`.
+ *
+ * @example
+ * ```ts
+ * const triage = fn("triage", branch((failures: number) =>
+ *   failures > 0 ? { fix: { count: failures } } : { report: null },
+ * ));
+ * ```
+ */
+export function branch<Args extends Value[], R extends object>(
+  body: ((...args: Args) => R | Promise<R>) &
+    FixedArgs<Args> &
+    ValidateBranchResults<R>,
+): BranchBody<
+  Args,
+  CasesOf<R> extends infer C extends Record<string, Value> ? C : never
+> {
+  return body as never;
+}
+
 /** Defines an agent whose prompt is rendered only when its node executes. */
+export function agent<Args extends Value[], C extends Record<string, Value>>(
+  name: string,
+  options: AgentOptions<Args, TBranches<C>>,
+): (...inputs: Inputs<Args>) => BranchRef<C>;
 export function agent<Args extends Value[], S extends TSchema>(
   name: string,
   options: AgentOptions<Args, S>,
-): Node<Args, Static<S> & Value> {
+): Node<Args, AsValue<Static<S>>>;
+export function agent(
+  name: string,
+  options: AgentOptions<Value[], TSchema>,
+): unknown {
   return addNode(new Agent(name, options));
 }
 
@@ -636,39 +870,85 @@ export function exec<Args extends Value[]>(
 function addNode<Args extends Value[], Result extends Value>(
   definition: NodeDefinition<Args, Result>,
 ): Node<Args, Result> {
-  return (...inputs) => {
-    const context = requireBuild();
-    const args = inputs.map((input) => encodeArgument(input, context));
-    const dependencies = [
-      ...new Set(
-        args.flatMap((arg) => (arg.kind === "reference" ? [arg.nodeId] : [])),
-      ),
-    ];
-    const id = `node-${context.nodes.length + 1}`;
-    context.nodes.push(
-      Object.freeze({
-        id,
-        name: definition.name,
-        taskId: registerDefinition(definition, context),
-        arguments: Object.freeze(args),
-        dependencies: Object.freeze(dependencies),
-      }),
-    );
-    return createReference<Result>(context, id);
-  };
+  return declareTask(definition) as Node<Args, Result>;
 }
 
-function rejectAsyncOutput(output: unknown): void {
-  if (
-    output !== null &&
-    (typeof output === "object" || typeof output === "function") &&
-    "then" in output &&
-    typeof output.then === "function"
-  ) {
-    // A rejected builder promise must not surface as a second, unhandled error.
-    void Promise.resolve(output).catch(() => {});
-    throw new TypeError("Workflow builders must be synchronous");
-  }
+/** What a case may produce: a value, or the result of a call. */
+type CaseOutput = Value | ResultRef<Value>;
+
+/** The value a case produces once the workflow runs. */
+type Resolved<O> =
+  O extends ResultRef<infer V> ? V : O extends Value ? O : never;
+
+/**
+ * Chooses among cases using the result of an earlier call when the workflow runs.
+ * The key is either a `BranchRef` (from `branch()` or an agent returning `Type.Branches`),
+ * whose case functions receive the chosen case's payload, or a result whose type is a
+ * union of string literals, whose case functions take no argument. Every case must be given and
+ * no others. Each case runs once, now, to declare its calls; only the selected case's calls run
+ * later. Returns the selected case's value.
+ *
+ * The third argument is reserved for a fallback over wide `string` keys, which
+ * are not accepted yet, so it cannot be given.
+ *
+ * @example
+ * ```ts
+ * const route = fn("route", (small: boolean): "fast" | "full" => (small ? "fast" : "full"));
+ * const result = match(route(true), {
+ *   fast: () => smokeTest(),
+ *   full: () => fullSuite(),
+ * });
+ * ```
+ */
+export function match<
+  C extends Record<string, Value>,
+  F extends { [K in keyof C]: (payload: ResultRef<C[K]>) => CaseOutput },
+>(
+  key: BranchRef<C>,
+  cases: F & { [K in Exclude<keyof F, keyof C>]: never },
+  otherwise?: never,
+): ResultRef<{ [K in keyof F]: Resolved<ReturnType<F[K]>> }[keyof F]>;
+export function match<
+  S extends string,
+  F extends { [K in S]: () => CaseOutput },
+>(
+  key: ResultRef<S> &
+    (string extends S
+      ? 'a match key must be a union of string literals; annotate the producer\'s return type, such as (): "fast" | "full"'
+      : unknown),
+  cases: F & { [K in Exclude<keyof F, S>]: never },
+  otherwise?: never,
+): ResultRef<{ [K in keyof F]: Resolved<ReturnType<F[K]>> }[keyof F]>;
+export function match(
+  key: ResultRef<Value>,
+  cases: Readonly<Record<string, never>>,
+  otherwise?: never,
+): ResultRef<Value> {
+  if (otherwise !== undefined)
+    throw new TypeError("match does not accept a fallback case yet");
+  return declareMatch("match", key, cases);
+}
+
+/**
+ * Chooses between two bodies using a boolean result of an earlier call when the workflow runs.
+ * Both bodies run once, now, to declare their calls; only the chosen one's calls run later.
+ * Write "do nothing" as `() => null`. Returns the chosen body's value.
+ *
+ * @example
+ * ```ts
+ * const passed = fn("passed", (score: number) => score >= 50);
+ * const message = when(passed(70), () => "ok", () => notify("failed"));
+ * ```
+ */
+export function when<A extends Value, B extends Value>(
+  condition: ResultRef<boolean>,
+  then: () => A | ResultRef<A>,
+  otherwise: () => B | ResultRef<B>,
+): ResultRef<A | B> {
+  return declareMatch("when", condition, {
+    true: then,
+    false: otherwise,
+  }) as ResultRef<A | B>;
 }
 
 /**
@@ -697,34 +977,16 @@ export function workflow<Args extends Value[], Result extends Value>(
           "Building a workflow requires its loaded source module",
         );
       args.forEach(validateValue);
-      const context: BuildContext = {
-        nodes: [],
-        taskIds: new Map(),
-        tasks: [],
-      };
-      const previousBuild = activeBuild;
-      activeBuild = context;
-      try {
-        const output = builder(...args);
-        rejectAsyncOutput(output);
-        const encodedOutput = encodeArgument(output, context);
-        const graph = Object.freeze({
-          nodes: Object.freeze(context.nodes),
-          output: encodedOutput,
-        });
-        const tasks = Object.freeze(context.tasks);
-        const inputs = Object.freeze([...args]);
-        const logical: LogicalPlan<Result> = Object.freeze({
-          module,
-          inputs,
-          name,
-          graph,
-          prepare: () => new PhysicalPlan(logical, tasks),
-        });
-        return logical;
-      } finally {
-        activeBuild = previousBuild;
-      }
+      const { graph, tasks } = runBuild(() => builder(...args));
+      const inputs = Object.freeze([...args]);
+      const logical: LogicalPlan<Result> = Object.freeze({
+        module,
+        inputs,
+        name,
+        graph,
+        prepare: () => new PhysicalPlan(logical, tasks),
+      });
+      return logical;
     },
   });
   registry.register(definition);

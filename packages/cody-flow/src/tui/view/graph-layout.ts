@@ -1,13 +1,17 @@
 import { replaceControlCharacters, visibleWidth } from "@earendil-works/pi-tui";
-import type { Graph, TaskNode } from "cody-flow";
+import { graphNodes, type Graph, type GraphNode } from "cody-flow";
 
 /** A terminal-cell coordinate in the unclipped graph. */
 export type Point = readonly [column: number, row: number];
 
-/** A three-line invocation box in the graph. */
+/** A three-line box in the graph for a task call or a match. */
 export interface NodeBox {
-  /** The call represented by this box. */
-  node: TaskNode;
+  /** The call or match represented by this box. */
+  node: GraphNode;
+  /** The text shown in the box: a task's name, or a match with its cases such as `triage ▸ match {fix | report}`. */
+  label: string;
+  /** IDs of the boxes this one is drawn below: the node's dependencies, plus the match whose case contains it. */
+  parents: readonly string[];
   /** Upper left cell. */
   origin: Point;
 }
@@ -36,20 +40,70 @@ export interface GraphLayout {
   routes: Route[];
 }
 
-/** Places each invocation one level below its deepest prerequisite. */
+/** Describes a node in the box that represents it, naming the case that holds it and, for a match, its key and cases. */
+function describe(
+  node: GraphNode,
+  inCase: { matchId: string; name: string } | undefined,
+  byId: ReadonlyMap<string, GraphNode>,
+): string {
+  const enclosing = inCase && byId.get(inCase.matchId);
+  const isWhen = enclosing?.kind === "match" && enclosing.display === "when";
+  const caseLabel = !inCase
+    ? undefined
+    : isWhen && inCase.name === "true"
+      ? "then"
+      : isWhen && inCase.name === "false"
+        ? "else"
+        : inCase.name;
+  const prefix = caseLabel === undefined ? "" : `${caseLabel}: `;
+  if (node.kind === "task") return `${prefix}${node.name}`;
+  const key =
+    node.key.kind === "reference" ? byId.get(node.key.nodeId) : undefined;
+  const source = key?.kind === "task" ? `${key.name} ▸ ` : "";
+  const cases =
+    node.display === "when" ? ["then", "else"] : Object.keys(node.cases);
+  return `${prefix}${source}${node.display} {${cases.join(" | ")}}`;
+}
+
+/** Places each box one level below its deepest prerequisite; a match's cases go below the match, and its consumers below its cases. */
 export function layoutGraph(graph: Graph, width: number): GraphLayout {
+  const nodes = graphNodes(graph);
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const caseOf = new Map<string, { matchId: string; name: string }>();
+  const members = new Map<string, string[]>();
+  for (const node of nodes) {
+    if (node.kind !== "match") continue;
+    for (const [name, subgraph] of Object.entries(node.cases)) {
+      for (const inner of graphNodes(subgraph))
+        members.set(node.id, [...(members.get(node.id) ?? []), inner.id]);
+      for (const inner of subgraph.nodes)
+        caseOf.set(inner.id, { matchId: node.id, name });
+    }
+  }
+  const labels = new Map(
+    nodes.map((node) => [node.id, describe(node, caseOf.get(node.id), byId)]),
+  );
+  const parentsOf = (node: GraphNode) => [
+    ...node.dependencies,
+    ...(caseOf.has(node.id) ? [caseOf.get(node.id)!.matchId] : []),
+  ];
   // Two borders and the selection marker occupy three cells beyond the label.
-  const labelWidth = graph.nodes.reduce(
-    (max, node) =>
-      Math.max(max, visibleWidth(replaceControlCharacters(node.name))),
+  const labelWidth = [...labels.values()].reduce(
+    (max, label) =>
+      Math.max(max, visibleWidth(replaceControlCharacters(label))),
     0,
   );
   const boxWidth = Math.max(5, Math.min(labelWidth + 3, width));
   const levels = new Map<string, number>();
   const counts: number[] = [];
-  for (const node of graph.nodes) {
-    // Build order is topological: arguments only reference earlier invocations.
-    const level = node.dependencies.reduce(
+  for (const node of nodes) {
+    // Build order is topological: arguments only reference earlier nodes.
+    // A consumer of a match also waits for every node inside it, so the match's cases are drawn above it.
+    const above = [
+      ...parentsOf(node),
+      ...node.dependencies.flatMap((id) => members.get(id) ?? []),
+    ];
+    const level = above.reduce(
       (max, id) => Math.max(max, levels.get(id)! + 1),
       0,
     );
@@ -59,19 +113,24 @@ export function layoutGraph(graph: Graph, width: number): GraphLayout {
   const columns = counts.reduce((max, n) => Math.max(max, n), 0);
   const stride = boxWidth + 3;
   const next = new Map<number, number>();
-  const boxes = graph.nodes.map((node): NodeBox => {
+  const boxes = nodes.map((node): NodeBox => {
     const level = levels.get(node.id)!;
     const slot = next.get(level) ?? 0;
     next.set(level, slot + 1);
     const indent = Math.floor(((columns - counts[level]!) * stride) / 2);
-    return { node, origin: [indent + slot * stride, level * 8] };
+    return {
+      node,
+      label: labels.get(node.id)!,
+      parents: parentsOf(node),
+      origin: [indent + slot * stride, level * 8],
+    };
   });
-  const byId = new Map(boxes.map((box) => [box.node.id, box]));
+  const boxById = new Map(boxes.map((box) => [box.node.id, box]));
   const routes: Route[] = [];
   let bypass = columns * stride;
   for (const target of boxes) {
-    for (const id of target.node.dependencies) {
-      const [x, y] = byId.get(id)!.origin;
+    for (const id of target.parents) {
+      const [x, y] = boxById.get(id)!.origin;
       const [tx, ty] = target.origin;
       const a = x + Math.floor(boxWidth / 2),
         b = tx + Math.floor(boxWidth / 2);

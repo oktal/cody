@@ -6,7 +6,7 @@ import {
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { Type, type TSchema } from "typebox";
 import { NodeStore, validateAgentOutput } from "./store.ts";
-import { WorkflowEngine } from "cody-flow";
+import { graphNodes, WorkflowEngine } from "cody-flow";
 import { ReviewController } from "#tui/controller/review";
 import { openWorkflowView } from "#tui/view/main";
 import { highlightedSource } from "#tui/view/code";
@@ -195,6 +195,7 @@ function createWorkflow() {
       const workflow = await engine.load({ source });
       signal?.throwIfAborted();
       const plan = workflow.build(...inputs);
+      const nodeCount = graphNodes(plan.graph).length;
       const review = new ReviewController(engine);
       review.review(plan);
       const decision = await openWorkflowView(ctx, plan);
@@ -208,7 +209,7 @@ function createWorkflow() {
               text: `Workflow completed. Result: ${JSON.stringify(result)}`,
             },
           ],
-          details: { nodeCount: plan.graph.nodes.length, result },
+          details: { nodeCount, result },
         };
       }
       review.invalidate();
@@ -216,10 +217,10 @@ function createWorkflow() {
         content: [
           {
             type: "text",
-            text: `Review closed. The draft has ${plan.graph.nodes.length} task invocations. No workflow run was started.`,
+            text: `Review closed. The draft has ${nodeCount} nodes. No workflow run was started.`,
           },
         ],
-        details: { nodeCount: plan.graph.nodes.length },
+        details: { nodeCount },
       };
     },
   });

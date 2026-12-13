@@ -100,9 +100,8 @@ export class GraphView {
       const [cx, cy] = box.origin;
       if (horizontal)
         return cy === y && (direction === "left" ? cx < x : cx > x);
-      if (direction === "up")
-        return current.node.dependencies.includes(box.node.id);
-      return box.node.dependencies.includes(current.node.id);
+      if (direction === "up") return current.parents.includes(box.node.id);
+      return box.parents.includes(current.node.id);
     });
     // Prefer the nearest connected rank, then the closest column. Build order breaks ties.
     candidates.sort(
@@ -142,7 +141,7 @@ export class GraphView {
       )
         continue;
       const label = truncateToWidth(
-        `${box === focus ? "›" : " "}${replaceControlCharacters(box.node.name)}`,
+        `${box === focus ? "›" : " "}${replaceControlCharacters(box.label)}`,
         boxWidth - 2,
       );
       const rule = "─".repeat(boxWidth - 2);

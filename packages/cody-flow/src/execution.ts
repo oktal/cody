@@ -17,13 +17,19 @@ import {
 import { copyJson, isJsonValue } from "@earendil-works/chord/json";
 import { randomUUID } from "node:crypto";
 import { ExecutionStore } from "./store.ts";
-import type {
-  Argument,
-  ExecutionContext,
-  NodeDefinition,
-  PhysicalPlan,
-  PhysicalNode,
-  Value,
+import {
+  graphNodes,
+  type Argument,
+  type ExecutionContext,
+  type MatchNode,
+  type NodeDefinition,
+  type PhysicalNode,
+  type PhysicalPlan,
+  type PhysicalTask,
+  type RunEvent,
+  type RunEventListener,
+  type RunOptions,
+  type Value,
 } from "./index.ts";
 
 /** The persisted execution progress of one workflow task call. */
@@ -33,6 +39,23 @@ export interface TaskCheckpoint {
   /** Whether an attempt was recorded before invoking the task body. */
   readonly attempted: boolean;
 }
+
+/** The case a match chose and the payload it carries, when the key had one. */
+interface Selection {
+  /** The name of the chosen case. */
+  readonly case: string;
+  /** The value of the key's single entry for a branch key; undefined for other keys. */
+  readonly payload: Value | undefined;
+}
+
+/** What one finished piece of scheduled work produced. */
+type Completion =
+  | { readonly kind: "task"; readonly id: string; readonly value: Value }
+  | {
+      readonly kind: "decision";
+      readonly id: string;
+      readonly selection: Selection;
+    };
 
 /** Executes one physical plan and records its progress in a durable conversation. */
 export class Execution<Result extends Value> implements Disposable {
@@ -46,6 +69,8 @@ export class Execution<Result extends Value> implements Disposable {
   private readonly runId: string;
   private readonly store: ExecutionStore;
   private readonly cancellation = new AbortController();
+  /** Receives progress events for the current run. */
+  private listener: RunEventListener | undefined;
   private readonly activeBodies = new Set<Promise<Value>>();
   /** Durable definitions indexed by their graph node IDs. */
   private readonly tasks: Map<
@@ -73,6 +98,7 @@ export class Execution<Result extends Value> implements Disposable {
     this.registry = registry;
     this.tasks = new Map();
     for (const node of plan.nodes) {
+      if (node.kind !== "task") continue;
       const resources = {
         runId,
         workflowName: plan.logical.name,
@@ -127,8 +153,10 @@ export class Execution<Result extends Value> implements Disposable {
   /**
    * Executes ready nodes and records the completed workflow output.
    * Returns that output, or rejects when execution cannot complete.
+   * `onEvent` is told of progress after each step is saved; if it throws, the error is logged and the run continues.
    */
-  async run(signal?: AbortSignal): Promise<Result> {
+  async run({ signal, onEvent }: RunOptions = {}): Promise<Result> {
+    this.listener = onEvent;
     const onCancel = () => this.cancellation.abort(signal?.reason);
     signal?.addEventListener("abort", onCancel, { once: true });
     if (signal?.aborted) onCancel();
@@ -136,6 +164,7 @@ export class Execution<Result extends Value> implements Disposable {
       const result = await this.executeGraph();
       this.cancellation.signal.throwIfAborted();
       await this.recordCompletion(result);
+      this.emit({ kind: "run.completed" });
       this.cancellation.signal.throwIfAborted();
       await this.store.close();
       return result;
@@ -144,27 +173,122 @@ export class Execution<Result extends Value> implements Disposable {
     }
   }
 
+  /** Delivers an event to the listener. A listener that throws cannot affect the run. */
+  private emit(event: RunEvent): void {
+    try {
+      this.listener?.(event);
+    } catch (error) {
+      console.warn(`Workflow event listener failed on ${event.kind}:`, error);
+    }
+  }
+
   private async executeGraph(): Promise<Result> {
-    const ready = [...this.plan.roots];
+    const { plan } = this;
+    const ready = [...plan.roots];
+    /** Nodes already queued, so a node whose last dependency and case selection arrive together starts once. */
+    const queued = new Set(ready.map((node) => node.id));
     const results = new Map<string, Value>();
-    const running = new Map<string, Promise<{ id: string; value: Value }>>();
+    const skipped = new Set<string>();
+    const selected = new Map<string, Selection>();
+    /** Selected matches whose own value is not yet known because it waits for their case's output. */
+    const undecided = new Set<MatchNode>();
+    const running = new Map<string, Promise<Completion>>();
     const signal = this.cancellation.signal;
     const context = withAbortSignal(signal, BACKGROUND_CONTEXT);
 
-    const resolveValue = (arg: Argument) =>
-      arg.kind === "literal" ? arg.value : results.get(arg.nodeId)!;
+    const resolveValue = (arg: Argument): Value =>
+      arg.kind === "literal"
+        ? arg.value
+        : arg.kind === "reference"
+          ? results.get(arg.nodeId)!
+          : selected.get(arg.matchId)!.payload!;
 
-    const start = (node: PhysicalNode) => {
-      const inputs = node.arguments.map(resolveValue);
-      const completion = this.executeNode(node, inputs).then(value => ({ id: node.id, value }));
-      running.set(node.id, completion);
+    const isResolvable = (arg: Argument) =>
+      arg.kind !== "reference" || results.has(arg.nodeId);
+
+    /** Whether the node is at the top level or in a case that was selected. */
+    const isActive = (node: PhysicalNode) => {
+      const scope = plan.scopes.get(node.id);
+      return !scope || selected.get(scope.matchId)?.case === scope.case;
     };
 
-    const nodeCompleted = ({ id, value }: { id: string; value: Value }) => {
-      running.delete(id);
+    const enqueue = (node: PhysicalNode) => {
+      if (
+        queued.has(node.id) ||
+        !isActive(node) ||
+        !node.dependencies.every((dep) => results.has(dep))
+      )
+        return;
+      queued.add(node.id);
+      ready.push(node);
+    };
+
+    const skip = (nodes: readonly { id: string }[]) => {
+      for (const { id } of nodes) {
+        skipped.add(id);
+        const node = plan.byId.get(id)!;
+        if (node.kind === "match")
+          for (const subgraph of Object.values(node.cases))
+            skip(subgraph.nodes);
+      }
+    };
+
+    const complete = (id: string, value: Value) => {
       results.set(id, value);
-      for (const next of this.plan.dependents.get(id)!) {
-        if (next.dependencies.every(dep => results.has(dep))) ready.push(next);
+      for (const next of plan.dependents.get(id)!) enqueue(next);
+      // A match that waited for this value can now finish too.
+      for (const match of undecided) {
+        const { output } = match.cases[selected.get(match.id)!.case]!;
+        if (!isResolvable(output)) continue;
+        undecided.delete(match);
+        complete(match.id, resolveValue(output));
+      }
+    };
+
+    const start = (node: PhysicalNode) => {
+      if (node.kind === "task") {
+        const inputs = node.arguments.map(resolveValue);
+        running.set(
+          node.id,
+          this.executeNode(node, inputs).then((value) => ({
+            kind: "task",
+            id: node.id,
+            value,
+          })),
+        );
+      } else {
+        const key = resolveValue(node.key);
+        running.set(
+          node.id,
+          this.decide(node, key).then((selection) => ({
+            kind: "decision",
+            id: node.id,
+            selection,
+          })),
+        );
+      }
+    };
+
+    const settle = (completion: Completion) => {
+      running.delete(completion.id);
+      if (completion.kind === "task") {
+        complete(completion.id, completion.value);
+        return;
+      }
+      const match = plan.byId.get(completion.id) as MatchNode;
+      selected.set(match.id, completion.selection);
+      for (const [name, subgraph] of Object.entries(match.cases)) {
+        if (name === completion.selection.case) continue;
+        skip(subgraph.nodes);
+        this.emit({ kind: "branch.skipped", nodeId: match.id, case: name });
+      }
+      const chosen = match.cases[completion.selection.case]!;
+      for (const node of chosen.nodes) enqueue(plan.byId.get(node.id)!);
+      undecided.add(match);
+      // Completing nothing here would strand a match whose output is already known.
+      if (isResolvable(chosen.output)) {
+        undecided.delete(match);
+        complete(match.id, resolveValue(chosen.output));
       }
     };
 
@@ -173,15 +297,83 @@ export class Execution<Result extends Value> implements Disposable {
         signal.throwIfAborted();
         const node = ready.shift();
         if (node) start(node);
-        else nodeCompleted(await awaitWithContext(Promise.race(running.values()), context));
+        else
+          settle(
+            await awaitWithContext(Promise.race(running.values()), context),
+          );
       }
-      if (results.size !== this.plan.nodes.length) throw new Error("Workflow graph has unfinished nodes");
-      return resolveValue(this.plan.logical.graph.output) as Result;
+      if (results.size + skipped.size !== graphNodes(plan.logical.graph).length)
+        throw new Error("Workflow graph has unfinished nodes");
+      return resolveValue(plan.logical.graph.output) as Result;
     } catch (error) {
       this.cancellation.abort(error);
       await this.cancelActiveNodes(running.values());
       throw error;
     }
+  }
+
+  /**
+   * Reads a match's key, saves the case it names, and returns that case.
+   * When the key names no declared case, saves the rejection and the run's failure, then rejects.
+   */
+  private async decide(node: MatchNode, key: Value): Promise<Selection> {
+    const chosen = this.normalize(node, key);
+    if (typeof chosen === "string") return this.failRun(node.id, chosen, true);
+    await this.conversation.commit(
+      (tx) =>
+        tx.appendEntry(this.conversation.id, {
+          kind: "flow.branch.selected",
+          data: { runId: this.runId, nodeId: node.id, case: chosen.case },
+        }),
+      BACKGROUND_CONTEXT,
+    );
+    this.emit({ kind: "branch.selected", nodeId: node.id, case: chosen.case });
+    return chosen;
+  }
+
+  /** Returns the case a key names, or a message explaining why it names none. */
+  private normalize(node: MatchNode, key: Value): Selection | string {
+    const declared = (name: string) => Object.hasOwn(node.cases, name);
+    if (typeof key === "boolean")
+      return node.display === "when"
+        ? { case: String(key), payload: undefined }
+        : "A match key cannot be a boolean; use when";
+    if (node.display === "when")
+      return "The condition did not produce a boolean";
+    if (typeof key === "string")
+      return declared(key)
+        ? { case: key, payload: undefined }
+        : `The key '${key}' does not name a declared case`;
+    if (typeof key !== "object" || key === null || Array.isArray(key))
+      return "The key must be a case name or an object with one case";
+    const entries = Object.entries(key);
+    if (entries.length !== 1)
+      return `The key must have exactly one case, but has ${entries.length}`;
+    const [name, payload] = entries[0]!;
+    return declared(name)
+      ? { case: name, payload }
+      : `The key '${name}' does not name a declared case`;
+  }
+
+  /** Records that the run failed at a node (and, for a `rejection`, that its match rejected the key), delivers the failure, and throws it. */
+  private async failRun(
+    nodeId: string,
+    message: string,
+    rejection = false,
+  ): Promise<never> {
+    await this.conversation.commit(async (tx) => {
+      if (rejection)
+        await tx.appendEntry(this.conversation.id, {
+          kind: "flow.branch.rejected",
+          data: { runId: this.runId, nodeId, reason: message },
+        });
+      await tx.appendEntry(this.conversation.id, {
+        kind: "flow.run.failed",
+        data: { runId: this.runId, nodeId, message },
+      });
+    }, BACKGROUND_CONTEXT);
+    this.emit({ kind: "run.failed", nodeId, message });
+    throw new Error(message);
   }
 
   private async invoke(
@@ -220,7 +412,10 @@ export class Execution<Result extends Value> implements Disposable {
         cleanup,
       );
     } catch (error) {
-      console.warn(`Could not confirm cancellation of workflow ${this.runId}:`, error);
+      console.warn(
+        `Could not confirm cancellation of workflow ${this.runId}:`,
+        error,
+      );
     }
   }
 
@@ -251,16 +446,7 @@ export class Execution<Result extends Value> implements Disposable {
               name: plan.name,
               module: { ...plan.module },
               inputs: [...plan.inputs],
-              graph: {
-                nodes: plan.graph.nodes.map((node) => ({
-                  ...node,
-                  arguments: node.arguments.map((argument) => ({
-                    ...argument,
-                  })),
-                  dependencies: [...node.dependencies],
-                })),
-                output: { ...plan.graph.output },
-              },
+              graph: plan.graph,
               bindings: [...this.tasks].map(([nodeId, task]) => ({
                 nodeId,
                 name: task.definition.name,
@@ -278,7 +464,10 @@ export class Execution<Result extends Value> implements Disposable {
    * Creates and executes a durable task with the node's resolved inputs.
    * Returns its accepted result, or records its failure and rejects.
    */
-  private async executeNode(node: PhysicalNode, inputs: Value[]): Promise<Value> {
+  private async executeNode(
+    node: PhysicalTask,
+    inputs: Value[],
+  ): Promise<Value> {
     const taskId = await this.conversation.commit(async (tx) => {
       this.cancellation.signal.throwIfAborted();
       const taskId = await tx.createTask(this.tasks.get(node.id)!, inputs, {
@@ -290,6 +479,7 @@ export class Execution<Result extends Value> implements Disposable {
       });
       return taskId;
     }, BACKGROUND_CONTEXT);
+    this.emit({ kind: "task.started", nodeId: node.id });
     const settled = await this.waitForTask(taskId, node.id);
     const outcome = settled.state.outcome;
     if (outcome.status !== "completed") {
@@ -297,16 +487,10 @@ export class Execution<Result extends Value> implements Disposable {
         "error" in outcome && outcome.error
           ? outcome.error.message
           : `Workflow task ${node.id} ${outcome.status}`;
-      await this.conversation.commit(
-        (tx) =>
-          tx.appendEntry(this.conversation.id, {
-            kind: "flow.run.failed",
-            data: { runId: this.runId, nodeId: node.id, message },
-          }),
-        BACKGROUND_CONTEXT,
-      );
-      throw new Error(message);
+      this.emit({ kind: "task.failed", nodeId: node.id, message });
+      return this.failRun(node.id, message);
     }
+    this.emit({ kind: "task.completed", nodeId: node.id });
     return outcome.result;
   }
 
