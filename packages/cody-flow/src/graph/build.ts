@@ -1,22 +1,15 @@
 import { isJsonValue } from "@earendil-works/chord/json";
+import type { Value } from "#dsl/types";
+import type { NodeDefinition } from "#nodes/types";
 import type {
   Argument,
   Graph,
   GraphNode,
   MatchNode,
-  NodeDefinition,
+  PlannedTask,
   ResultRef,
   Subgraph,
-  Value,
-} from "./index.ts";
-
-/** A task definition associated with its identifier in a plan. */
-export interface PlannedTask {
-  /** The identifier used by graph nodes to refer to this task. */
-  readonly id: string;
-  /** The task's display name and executable function. */
-  readonly definition: NodeDefinition<never, Value>;
-}
+} from "./types.ts";
 
 /**
  * One lexical region of a workflow build: the top level, or the body of one case of a match.
@@ -178,7 +171,7 @@ export function declareTask<Args extends Value[], Result extends Value>(
 }
 
 /** Throws when a workflow or case body returned a promise, since bodies must declare calls synchronously. */
-export function rejectAsyncOutput(output: unknown): void {
+function rejectAsyncOutput(output: unknown): void {
   if (
     output !== null &&
     (typeof output === "object" || typeof output === "function") &&
@@ -196,11 +189,11 @@ export function rejectAsyncOutput(output: unknown): void {
  * Each body runs once, now, in its own region; `when` supplies boolean keys, `match` the others.
  * Returns a reference to the value of whichever case is selected.
  */
-export function declareMatch(
+export function declareMatch<Result extends Value = Value>(
   display: MatchNode["display"],
   key: unknown,
   cases: Readonly<Record<string, (payload: ResultRef<Value>) => unknown>>,
-): ResultRef<Value> {
+): ResultRef<Result> {
   const context = requireBuild();
   if (typeof cases !== "object" || cases === null)
     throw new TypeError("Match cases must be an object of functions");

@@ -1,5 +1,6 @@
 import { replaceControlCharacters, visibleWidth } from "@earendil-works/pi-tui";
-import { graphNodes, type Graph, type GraphNode } from "cody-flow";
+import { graphNodes } from "#graph/traversal";
+import type { Graph, GraphNode } from "#graph/types";
 
 /** A terminal-cell coordinate in the unclipped graph. */
 export type Point = readonly [column: number, row: number];

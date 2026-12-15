@@ -3,7 +3,7 @@ import { MemoryStorage } from "@earendil-works/pi-durable";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { WorkflowEngine } from "cody-flow";
+import { prepare, WorkflowEngine, type RunEvent } from "cody-flow/runtime";
 
 test("agent output is a typed dependency; planning never renders the prompt", async () => {
   await using engine = new WorkflowEngine({
@@ -35,9 +35,28 @@ test(
 
     const workflow = await engine.load({ name: "greeting" });
     const logicalPlan = workflow.build("Ada");
-    const physicalPlan = logicalPlan.prepare();
+    const physicalPlan = prepare(logicalPlan);
 
-    assert.equal(await engine.run(physicalPlan), "Hello, Ada!");
+    const taskSnapshots: {
+      event: Extract<RunEvent, { kind: "task.started" | "task.completed" }>;
+      tasks: ReturnType<MemoryStorage["scanTasks"]>;
+    }[] = [];
+    assert.equal(
+      await engine.run(physicalPlan, {
+        onEvent(event) {
+          if (
+            event.kind === "task.started" ||
+            event.kind === "task.completed"
+          ) {
+            taskSnapshots.push({
+              event,
+              tasks: storage.scanTasks({}, 100, undefined, BACKGROUND_CONTEXT),
+            });
+          }
+        },
+      }),
+      "Hello, Ada!",
+    );
 
     const tasks = await storage.scanTasks(
       {},
@@ -57,6 +76,21 @@ test(
       undefined,
       BACKGROUND_CONTEXT,
     );
+    assert.equal(taskSnapshots.length, 6);
+    for (const { event, tasks } of taskSnapshots) {
+      const created = entries.items.find(
+        (entry) =>
+          entry.kind === "flow.task.created" &&
+          (entry.data as { nodeId: string }).nodeId === event.nodeId,
+      );
+      assert.ok(created);
+      const { taskId } = created.data as { taskId: number };
+      const task = (await tasks).items.find((task) => task.id === taskId);
+      assert.ok(task, `expected a saved task before ${event.kind}`);
+      if (event.kind === "task.completed") {
+        assert.equal(task.state.outcome?.status, "completed");
+      }
+    }
     const started = entries.items.find(
       (entry) => entry.kind === "flow.run.started",
     );

@@ -5,14 +5,14 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
-import type { Graph } from "cody-flow";
-import type { Direction } from "#tui/view/navigation";
+import type { Graph } from "#graph/types";
+import type { Direction } from "./navigation.ts";
 import {
   layoutGraph,
   type GraphLayout,
   type Point,
   type Route,
-} from "#tui/view/graph-layout";
+} from "./graph-layout.ts";
 
 // Four connection bits (up, right, down, left) compose corners, splits and joins.
 const glyphs = " │─└││┌├─┘─┴┐┤┬┼";
