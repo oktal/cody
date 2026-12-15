@@ -109,7 +109,8 @@ function render(value = result, ctx = context(), width = 100, th = theme()) {
     ).render(width),
   ];
 }
-const plain = (lines: string[]) => stripTerminalSequences(lines.join("\n"));
+const plain = (lines: readonly string[]) =>
+  stripTerminalSequences(lines.join("\n"));
 
 test("collapsed search shows a bounded Markdown findings preview below the status", () => {
   const lines = render();

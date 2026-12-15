@@ -45,7 +45,7 @@
     "themes": []
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.5.2"
+    "@earendil-works/pi-coding-agent": "1.10.0"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

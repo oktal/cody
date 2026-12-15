@@ -27,7 +27,7 @@ interface MarkdownSlot {
 }
 
 function markedLines(
-  lines: string[],
+  lines: readonly string[],
   width: number,
   marker: string,
   theme: Theme,

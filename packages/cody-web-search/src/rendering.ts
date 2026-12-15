@@ -48,7 +48,7 @@ function findingsPreview(text: string, theme: Theme): Component {
   return {
     invalidate: () => markdown.invalidate(),
     render(width) {
-      const lines = markdown.render(width);
+      const lines = [...markdown.render(width)];
       while (lines.length && !stripVTControlCharacters(lines[0]!).trim())
         lines.shift();
       while (lines.length && !stripVTControlCharacters(lines.at(-1)!).trim())
