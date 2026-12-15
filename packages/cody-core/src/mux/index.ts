@@ -41,6 +41,8 @@ export interface MuxGroup {
   key: string;
   /** Display title shared by the run's sessions. */
   title: string;
+  /** Existing session representing the group. The caller owns its program, just like those of the other members. */
+  session?: SessionId;
 }
 
 /** Presentation preferences for an existing session. */
@@ -49,8 +51,6 @@ export interface ShowOptions {
   group?: MuxGroup;
   /** Display title for the session's view. */
   title?: string;
-  /** Session under which the new view should appear. */
-  parent?: SessionId | undefined;
 }
 
 /**
@@ -60,8 +60,6 @@ export interface ShowOptions {
  * A program continues to run even when its terminal is no longer on screen.
  */
 export interface Mux {
-  /** Session from which the mux was invoked, when known. */
-  readonly currentSession?: SessionId | undefined;
   /** Starts a program in a new session without presenting its terminal. */
   start(command: CommandSpec): Promise<SessionId>;
   /** Presents an existing session without restarting its program, when presentation is available. */

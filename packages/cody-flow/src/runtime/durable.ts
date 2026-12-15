@@ -17,6 +17,7 @@ import {
 import { copyJson, isJsonValue } from "@earendil-works/chord/json";
 import { randomUUID } from "node:crypto";
 import { ExecutionStore } from "./store.ts";
+import { WorkflowDisplay } from "./display.ts";
 import type { Value } from "#dsl/types";
 import type { ExecutionContext, NodeDefinition } from "#nodes/types";
 import type { PhysicalPlan } from "./prepare.ts";
@@ -38,7 +39,11 @@ export class DurableRun<Result extends Value> implements Disposable {
   /** The shared registry containing active runs' task definitions. */
   private readonly registry: Registry;
   /** The unique identity of this run. */
-  private readonly runId: string;
+  readonly runId: string;
+  /** The shared desktop presentation for all sessions in this run. */
+  readonly display: WorkflowDisplay;
+  /** Project directory for programs started by the workflow. */
+  readonly cwd: string;
   private readonly store: ExecutionStore;
   /** Cancels work submitted on behalf of this run. */
   private readonly signal: AbortSignal;
@@ -64,6 +69,8 @@ export class DurableRun<Result extends Value> implements Disposable {
     signal: AbortSignal,
   ) {
     this.runId = runId;
+    this.cwd = cwd;
+    this.display = new WorkflowDisplay(mux, runId, plan.logical.name);
     this.signal = signal;
     this.store = store;
     this.plan = plan;
@@ -73,8 +80,7 @@ export class DurableRun<Result extends Value> implements Disposable {
     for (const node of plan.nodes) {
       if (node.kind !== "task") continue;
       const resources = {
-        runId,
-        workflowName: plan.logical.name,
+        display: this.display,
         cwd,
         mux,
         store: store.forNode(node),

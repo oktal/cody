@@ -1,13 +1,12 @@
 import type { HerdrMux, Mux } from "cody-core";
 import type { TSchema } from "typebox";
 import type { Value } from "#dsl/types";
+import type { WorkflowDisplay } from "#runtime/display";
 
 /** Resources available during one node execution. */
 export interface ExecutionContext {
-  /** Identity of the enclosing workflow run. */
-  readonly runId: string;
-  /** Title of the enclosing workflow. */
-  readonly workflowName: string;
+  /** Presentation shared by the run's command and agent sessions. */
+  readonly display: WorkflowDisplay;
   /** Working directory for node commands. */
   readonly cwd: string;
   /** Temporary input and output for this call. */

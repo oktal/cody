@@ -10,7 +10,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { AgentOptions, AsValue, ExecOptions, Value } from "#dsl/types";
 import { inheritedExtensionArgs } from "./extension-args.ts";
-import { showNodeSession, stopNodeSession } from "./session.ts";
+import { stopNodeSession } from "./session.ts";
 import { validateAgentOutput } from "./output.ts";
 import type { ExecutionContext, NodeDefinition } from "./types.ts";
 
@@ -55,7 +55,7 @@ export class Exec<Args extends Value[]>
 
     try {
       signal.throwIfAborted();
-      await showNodeSession(context, session, this.name).catch(() => {});
+      context.display.show(session, this.name);
       result = await mux.wait(session, { maxOutputBytes, signal });
     } catch (error) {
       await stopNodeSession(mux, session, {
@@ -160,14 +160,7 @@ export class Agent<Args extends Value[], S extends TSchema>
     });
     try {
       signal.throwIfAborted();
-      try {
-        await showNodeSession(context, session, this.name);
-      } catch (error) {
-        console.warn(
-          `Could not show agent ${session}; its execution continues.`,
-          error,
-        );
-      }
+      context.display.show(session, this.name);
       return await this.waitForOutput(session, context);
     } catch (error) {
       await stopNodeSession(mux, session, {

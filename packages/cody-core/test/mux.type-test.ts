@@ -23,9 +23,13 @@ async function checkMux(options: HerdrMuxOptions): Promise<void> {
     // @ts-expect-error Presentation is optional regardless of construction mode.
     await mux.show(session);
     if (mux.show) {
-      await mux.show(session, {
-        group: { key: "run-1", title: "Build" },
-      });
+      const group = { key: "run-1", title: "Build" };
+      await mux.show(session, { group });
+      await mux.show(session, { group: { ...group, session } });
+      // @ts-expect-error Representatives are existing sessions, not their titles.
+      await mux.show(session, { group: { ...group, session: "Build" } });
+      // @ts-expect-error Parent placement belongs to the backend.
+      await mux.show(session, { parent: session });
     }
     await mux.stop(session);
     // @ts-expect-error A Pi conversation ID is not a terminal session reference.

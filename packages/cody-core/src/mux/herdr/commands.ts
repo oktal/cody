@@ -188,10 +188,15 @@ export interface TerminalState {
 /** Reads lifecycle facts without requiring the terminal to remain live. */
 export class TerminalInspect extends NativeCommand<Target, TerminalState> {
   async execute(run: CommandRunner): Promise<TerminalState> {
-    const terminal = await rpc(run, "terminal.get", { terminal: this.args.id }) as TerminalState;
-    check(terminal?.address === this.args.id &&
-      (terminal.state === "live" || terminal.state === "finished") &&
-      typeof terminal.screen === "string", "Invalid terminal lifecycle response");
+    const terminal = (await rpc(run, "terminal.get", {
+      terminal: this.args.id,
+    })) as TerminalState;
+    check(
+      terminal?.address === this.args.id &&
+        (terminal.state === "live" || terminal.state === "finished") &&
+        typeof terminal.screen === "string",
+      "Invalid terminal lifecycle response",
+    );
     return terminal;
   }
 }
@@ -205,13 +210,19 @@ export interface TerminalHistory {
 }
 
 /** Reads bounded scrollback together with the terminal screen, even after exit. */
-export class TerminalRead extends NativeCommand<Target & { lines: number }, TerminalHistory> {
+export class TerminalRead extends NativeCommand<
+  Target & { lines: number },
+  TerminalHistory
+> {
   async execute(run: CommandRunner): Promise<TerminalHistory> {
-    const result = await rpc(run, "terminal.read", {
-      terminal: this.args.id, lines: this.args.lines,
-    }) as TerminalHistory;
-    check(typeof result?.text === "string" && typeof result.complete === "boolean",
-      "Invalid terminal history response");
+    const result = (await rpc(run, "terminal.read", {
+      terminal: this.args.id,
+      lines: this.args.lines,
+    })) as TerminalHistory;
+    check(
+      typeof result?.text === "string" && typeof result.complete === "boolean",
+      "Invalid terminal history response",
+    );
     return result;
   }
 }

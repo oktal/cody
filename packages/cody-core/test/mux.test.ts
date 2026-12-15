@@ -115,12 +115,20 @@ test("scripted show reconciles a lost reply, reuses it, and reads current status
   ];
   const mux = new HerdrMux({ headless: false, command: scripted(steps) });
   assert.ok(mux.show);
+  const options = { title: "A regular agent with a very long title" };
   await assert.rejects(
-    mux.show(session),
+    mux.show(session, options),
     (error) => error instanceof HerdrLaunchError && error.outcome === "unknown",
   );
-  await mux.show(session);
+  await mux.show(session, options);
   assert.deepEqual(host.argv, ["hc", "attach", "t1"]);
+  assert.match(host.name!, /^a-regular-agent-.*-t1$/);
+  assert.ok(host.name!.length <= 32);
+  assert.deepEqual(host.labels, {
+    "cody.mux.session": session,
+    "herdr.space": "current",
+    "herdr.tab": host.labels["herdr.tab"],
+  });
   await assert.rejects(mux.show(session), /current local Herdr space/);
   assert.equal(steps.length, 0);
 });
