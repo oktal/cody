@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import test from "node:test";
-import { inheritedExtensionArgs } from "../src/extension-args.ts";
+import { inheritedExtensionArgs } from "#nodes/extension-args";
 
 test("extension options are inherited with absolute paths and other arguments are dropped", () => {
   assert.deepEqual(

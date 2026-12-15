@@ -5,7 +5,7 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 
-import type { Direction } from "#tui/view/navigation";
+import type { Direction } from "./navigation.ts";
 
 /** Highlights workflow source without interpreting its text as terminal control sequences. */
 export function highlightedSource(source: string): string[] {

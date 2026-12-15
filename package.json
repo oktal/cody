@@ -40,7 +40,7 @@
       "./packages/cody-activitymap/pi/extension.ts",
       "./packages/cody-flow/src/extension.ts"
     ],
-    "skills": ["./packages/cody-flow/skills/cody-flow-authoring"],
+    "skills": [],
     "prompts": [],
     "themes": []
   },

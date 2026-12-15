@@ -11,15 +11,13 @@ import envPaths from "env-paths";
 import { createJiti } from "jiti";
 import * as typebox from "typebox";
 import { HerdrMux } from "cody-core";
-import * as codyFlow from "./index.ts";
-import type {
-  ExecutionContext,
-  PhysicalPlan,
-  RunOptions,
-  Value,
-  Workflow,
-} from "./index.ts";
-import { registry } from "./registry.ts";
+import * as codyFlow from "#dsl/index";
+import type { Value } from "#dsl/types";
+import { runBuild, validateValue } from "#graph/build";
+import type { ExecutionContext } from "#nodes/types";
+import type { PhysicalPlan } from "./prepare.ts";
+import type { RunOptions, Workflow } from "./types.ts";
+import { DurableRun } from "./durable.ts";
 import { Execution } from "./execution.ts";
 
 /** The project whose workflows the engine loads. */
@@ -61,7 +59,7 @@ export type WorkflowSource =
 
 /**
  * Coordinates workflow execution, running task calls as their inputs become
- * available and retaining progress so interrupted runs can be recovered.
+ * available and persisting their progress.
  */
 export class WorkflowEngine implements AsyncDisposable {
   private readonly projectRoot: string;
@@ -130,14 +128,16 @@ export class WorkflowEngine implements AsyncDisposable {
     options.signal?.throwIfAborted();
     if (this.closePromise) throw new Error("Workflow engine is closed");
     const harness = await this.openHarness();
-    using execution = await Execution.create(
+    const cancellation = new AbortController();
+    using durable = await DurableRun.create(
       plan,
       harness,
       this.durableRegistry,
       this.projectRoot,
       this.mux,
+      cancellation.signal,
     );
-    return await execution.run(options);
+    return await new Execution(plan, durable, cancellation).run(options);
   }
 
   /** Opens the shared execution Harness and returns it. */
@@ -154,7 +154,7 @@ export class WorkflowEngine implements AsyncDisposable {
   }
 
   /**
-   * Evaluates a fresh workflow module and returns its default export.
+   * Evaluates a fresh workflow module and binds its declaration to the loaded source.
    * Loading runs module-level code, but does not invoke the builder or task bodies.
    * Imported dependencies retain their normal caching behavior.
    */
@@ -203,11 +203,32 @@ export class WorkflowEngine implements AsyncDisposable {
       async: true,
       forceTranspile: true,
     })) as { default?: unknown } | null | undefined;
-    const workflow = namespace?.default;
-    if (!registry.has(workflow)) {
+    const spec = namespace?.default;
+    if (
+      typeof spec !== "object" ||
+      spec === null ||
+      !("name" in spec) ||
+      !("builder" in spec) ||
+      typeof spec.name !== "string" ||
+      typeof spec.builder !== "function"
+    ) {
       throw new TypeError("Workflow source must default-export a workflow");
     }
-    registry.setModule(workflow, { source, filename });
-    return workflow as Workflow<Value[], Value>;
+    const { name, builder } = spec;
+    const module = Object.freeze({ source, filename });
+    return Object.freeze({
+      name,
+      build(...args: Value[]) {
+        args.forEach(validateValue);
+        const { graph, tasks } = runBuild(() => builder(...args));
+        return Object.freeze({
+          module,
+          inputs: Object.freeze([...args]),
+          name,
+          graph,
+          tasks,
+        });
+      },
+    });
   }
 }

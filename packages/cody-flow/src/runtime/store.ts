@@ -1,32 +1,9 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isJsonValue } from "@earendil-works/chord/json";
-import type { Static, TSchema } from "typebox";
-import { Check } from "typebox/value";
-import type { TaskNode, Value } from "./index.ts";
-
-/** The resolved inputs for one interactive agent session. */
-export interface AgentInput {
-  /** Initial model for this session, written as `provider/model-id`. When unspecified, the backend chooses. */
-  model?: string;
-  /** Instructions for the agent. */
-  systemPrompt: string;
-  /** Initial message for this call. */
-  prompt: string;
-  /** Schema of the expected output. */
-  returns: TSchema;
-}
-
-/** Checks an agent result without converting it or applying schema defaults. */
-export function validateAgentOutput<S extends TSchema>(
-  schema: S,
-  result: unknown,
-): Static<S> & Value {
-  if (!isJsonValue(result) || !Check(schema, result))
-    throw new Error("Output does not match the node's return schema");
-  return result;
-}
+import type { Value } from "#dsl/types";
+import type { TaskNode } from "#graph/types";
+import type { AgentInput, NodeFiles } from "#nodes/types";
 
 /** Temporary input and output storage owned by one workflow execution. */
 export class ExecutionStore {
@@ -90,7 +67,7 @@ class NodeFailure {
 type NodeOutput<E = Error> = { value: Value } | { error: E };
 
 /** The file handoff between a single node and its executor. */
-export class NodeStore {
+export class NodeStore implements NodeFiles {
   /** Directory identifying this node to a child process. */
   readonly path: string;
 

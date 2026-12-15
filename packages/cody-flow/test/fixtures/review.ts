@@ -8,6 +8,11 @@ const review = agent("review", {
   },
   returns: Type.Object({ approved: Type.Boolean() }),
 });
-const decision = fn("decision", (value: { approved: boolean }) => value.approved);
+const decision = fn(
+  "decision",
+  (value: { approved: boolean }) => value.approved,
+);
 
-export default workflow("review", (changes: readonly string[]) => decision(review(changes)));
+export default workflow("review", (changes: readonly string[]) =>
+  decision(review(changes)),
+);

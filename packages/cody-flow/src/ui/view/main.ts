@@ -6,10 +6,11 @@ import {
   visibleWidth,
   type Component,
 } from "@earendil-works/pi-tui";
-import type { LogicalPlan, Value } from "cody-flow";
-import { CodeView } from "#tui/view/code";
-import { GraphView } from "#tui/view/graph";
-import { directionForKey } from "#tui/view/navigation";
+import type { LogicalPlan } from "#graph/types";
+import type { Value } from "#dsl/types";
+import { CodeView } from "./code.ts";
+import { GraphView } from "./graph.ts";
+import { directionForKey } from "./navigation.ts";
 
 /** The user's decision about running the displayed plan. */
 type ReviewDecision = "approve" | "dismiss";
@@ -95,7 +96,12 @@ export class MainView implements Component {
       border(`╭${rule}╮`),
       row(header),
       ...body.map(row),
-      row(this.theme.fg("muted", `a Approve & run · Esc dismiss · Tab switch · ${hint}`)),
+      row(
+        this.theme.fg(
+          "muted",
+          `a Approve & run · Esc dismiss · Tab switch · ${hint}`,
+        ),
+      ),
       border(`╰${rule}╯`),
     ];
   }
