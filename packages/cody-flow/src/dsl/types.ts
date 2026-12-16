@@ -1,5 +1,6 @@
 import type { TSchema } from "typebox";
 import type { FixedArgs } from "#typing/arguments";
+import type { Model, ModelId } from "./model.ts";
 
 /** A concrete JSON value supplied to a workflow or exchanged between tasks. Numbers must be finite. */
 export type Value =
@@ -65,11 +66,15 @@ export interface BranchBody<
 /** The instructions, prompt, and response schema shared by calls to an agent. */
 export interface AgentOptions<Args extends Value[], S extends TSchema> {
   /**
-   * Initial model for each call, written as `provider/model-id`. When unspecified, the backend chooses.
-   * The first slash separates the provider from the model ID, which can contain further slashes.
-   * If the requested model is unavailable, the call fails. The model can still change after startup.
+   * Initial model for each call. A string is read with `ModelId.parse` as `provider/name`,
+   * splitting at the first slash; the part after it can contain further slashes.
+   * When unspecified, the backend chooses. If the requested model is unavailable, the call fails.
+   * The model can still change after startup.
+   *
+   * A `Model` also sets a reasoning effort. The runtime passes it straight to the backend, which
+   * may silently run a level the model doesn't support at a nearby one instead.
    */
-  readonly model?: string;
+  readonly model?: string | ModelId | Model;
   /** Instructions shared by calls to this agent. */
   readonly systemPrompt: string;
   /** Builds the task message from resolved arguments. */

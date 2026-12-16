@@ -8,6 +8,7 @@ import {
   when,
   workflow,
   type CommandResult,
+  type Model,
   type Node,
   type Output,
   type WorkflowSpec,
@@ -33,6 +34,11 @@ const review = agent("review", {
 const yes = fn("yes", () => true);
 const mode = fn("mode", (): "fast" | "full" => "fast");
 const label = fn("label", (): string => "fast");
+
+const unparsed: Model = {
+  // @ts-expect-error Model.id is a parsed ModelId, not a string.
+  id: "claude-code/claude-opus-5-5",
+};
 
 export const example: WorkflowSpec<[string], string | number | null> = workflow(
   "example",

@@ -9,6 +9,7 @@ import { resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { AgentOptions, AsValue, ExecOptions, Value } from "#dsl/types";
+import { resolveModelOption, type Model } from "#dsl/model";
 import { inheritedExtensionArgs } from "./extension-args.ts";
 import { stopNodeSession } from "./session.ts";
 import { validateAgentOutput } from "./output.ts";
@@ -128,10 +129,13 @@ export class Agent<Args extends Value[], S extends TSchema>
 {
   readonly name: string;
   readonly options: AgentOptions<Args, S>;
+  /** The model and reasoning level resolved from `options.model` once, when this task was declared. */
+  private readonly model: Model | undefined;
 
   constructor(name: string, options: AgentOptions<Args, S>) {
     this.name = name;
     this.options = Object.freeze({ ...options });
+    this.model = resolveModelOption(options.model);
   }
 
   async execute(
@@ -141,9 +145,7 @@ export class Agent<Args extends Value[], S extends TSchema>
     const { store, signal, mux } = context;
     signal.throwIfAborted();
     await store.writeInput({
-      ...(this.options.model === undefined
-        ? {}
-        : { model: this.options.model }),
+      ...(this.model === undefined ? {} : { model: this.model }),
       systemPrompt: this.options.systemPrompt,
       prompt: this.options.prompt(...inputs),
       returns: this.options.returns,

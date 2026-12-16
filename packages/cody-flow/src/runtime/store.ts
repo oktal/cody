@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ModelId, type ReasoningEffort } from "#dsl/model";
 import type { Value } from "#dsl/types";
 import type { TaskNode } from "#graph/types";
 import type { AgentInput, NodeFiles } from "#nodes/types";
@@ -85,10 +86,18 @@ export class NodeStore implements NodeFiles {
     );
   }
 
+  /** Reads the input written by `writeInput`, parsing the model ID back into a `ModelId`. */
   async readInput(): Promise<AgentInput> {
-    return JSON.parse(
+    const {
+      model,
+      ...input
+    }: Omit<AgentInput, "model"> & {
+      model?: { id: string; reasoning?: ReasoningEffort };
+    } = JSON.parse(
       await readFile(join(this.path, "input", "request.json"), "utf8"),
     );
+    if (model === undefined) return input;
+    return { ...input, model: { ...model, id: ModelId.parse(model.id) } };
   }
 
   /** Makes the entire output visible to readers at once. */

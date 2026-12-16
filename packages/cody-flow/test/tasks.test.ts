@@ -12,8 +12,9 @@ function context(
   overrides: Partial<ExecutionContext["mux"]> = {},
 ): ExecutionContext {
   return {
-    runId: "run-1",
-    workflowName: "checks",
+    display: {
+      show: async () => {},
+    } as unknown as ExecutionContext["display"],
     cwd: import.meta.dirname,
     signal: new AbortController().signal,
     store: {
@@ -154,5 +155,18 @@ test("agent reads a submission published just as its child exits and validates i
       7,
     ),
     /return schema/,
+  );
+});
+
+test("agent rejects a model id with no provider as soon as it is declared", () => {
+  assert.throws(
+    () =>
+      new Agent("measure", {
+        model: "claude-opus-5-5",
+        systemPrompt: "Count",
+        prompt: (n: number) => `Count ${n}`,
+        returns: Type.Number(),
+      }),
+    /provider\/name/,
   );
 });

@@ -1,5 +1,6 @@
 import type { HerdrMux, Mux } from "cody-core";
 import type { TSchema } from "typebox";
+import type { Model } from "#dsl/model";
 import type { Value } from "#dsl/types";
 import type { WorkflowDisplay } from "#runtime/display";
 
@@ -27,8 +28,8 @@ export interface NodeDefinition<Args extends Value[], Result extends Value> {
 
 /** The resolved inputs for one interactive agent session. */
 export interface AgentInput {
-  /** Initial model for this session, written as `provider/model-id`. When unspecified, the backend chooses. */
-  model?: string;
+  /** Initial model for this session and its reasoning effort. When unspecified, the backend chooses. */
+  model?: Model;
   /** Instructions for the agent. */
   systemPrompt: string;
   /** Initial message for this call. */

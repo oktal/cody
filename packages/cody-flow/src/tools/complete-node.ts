@@ -4,6 +4,7 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Type, type TSchema } from "typebox";
+import type { ModelId } from "#dsl/model";
 import { validateAgentOutput } from "#nodes/output";
 import { NodeStore } from "#runtime/store";
 
@@ -25,12 +26,16 @@ export async function registerNodeAgent(pi: ExtensionAPI): Promise<void> {
       started = true;
       try {
         if (input.model !== undefined) {
-          const reference = ModelReference.parse(input.model);
-          const model = await reference.resolve(ctx);
+          const { id, reasoning } = input.model;
+          const model = await resolveModel(ctx, id);
           if (!(await pi.setModel(model)))
             throw new Error(
-              `Authentication unavailable for agent model '${reference}'`,
+              `Authentication unavailable for agent model '${id}'`,
             );
+          // pi.setThinkingLevel is a passthrough: it clamps to the model's supported
+          // levels itself, silently, rather than cody-flow rejecting unsupported ones.
+          if (reasoning !== undefined)
+            pi.setThinkingLevel(reasoning === "none" ? "off" : reasoning);
         }
       } catch (error) {
         await store.writeOutput({
@@ -44,49 +49,21 @@ export async function registerNodeAgent(pi: ExtensionAPI): Promise<void> {
   }
 }
 
-/** A model name written as `provider/model-id`. */
-class ModelReference {
-  /** The provider's registry key. */
-  readonly provider: string;
-  /** The complete model ID within the provider, including any slashes. */
-  readonly id: string;
-
-  private constructor(provider: string, id: string) {
-    this.provider = provider;
-    this.id = id;
-  }
-
-  /** Reads the provider before the first slash. In `provider/org/model`, the model ID is `org/model`. */
-  static parse(input: string): ModelReference {
-    const [provider, ...parts] = input.split("/");
-    const id = parts.join("/");
-    if (!provider || !id)
-      throw new Error(
-        "Agent model must be a provider/model-id reference with nonempty components",
-      );
-    return new ModelReference(provider, id);
-  }
-
-  /** Returns the matching registered model or throws if the model or its credentials are unavailable. */
-  async resolve(ctx: ExtensionContext) {
-    const registry = ctx.modelRegistry;
-    const { provider, id } = this;
-    if (!registry.getProvider(provider))
-      throw new Error(`Unknown agent model provider '${provider}'`);
-    const model = registry.find(provider, id);
-    if (!model || model.provider !== provider || model.id !== id)
-      throw new Error(`Unknown registered agent model '${this}'`);
-    const auth = await registry.getApiKeyAndHeaders(model);
-    if (!auth.ok)
-      throw new Error(
-        `Authentication unavailable for agent model '${this}': ${auth.error}`,
-      );
-    return model;
-  }
-
-  toString(): string {
-    return `${this.provider}/${this.id}`;
-  }
+/** Returns the registered model for `id`, or throws if the model or its credentials are unavailable. */
+async function resolveModel(ctx: ExtensionContext, id: ModelId) {
+  const registry = ctx.modelRegistry;
+  const { provider, name } = id;
+  if (!registry.getProvider(provider))
+    throw new Error(`Unknown agent model provider '${provider}'`);
+  const model = registry.find(provider, name);
+  if (!model || model.provider !== provider || model.id !== name)
+    throw new Error(`Unknown registered agent model '${id}'`);
+  const auth = await registry.getApiKeyAndHeaders(model);
+  if (!auth.ok)
+    throw new Error(
+      `Authentication unavailable for agent model '${id}': ${auth.error}`,
+    );
+  return model;
 }
 
 function completeNode(store: NodeStore, returns: TSchema) {
