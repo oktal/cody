@@ -75,6 +75,12 @@ export interface AgentOptions<Args extends Value[], S extends TSchema> {
    * may silently run a level the model doesn't support at a nearby one instead.
    */
   readonly model?: string | ModelId | Model;
+  /**
+   * The directory where the agent starts.
+   * A callback receives the resolved inputs for the task call.
+   * If unset, the agent starts in the same directory as the workflow.
+   */
+  readonly cwd?: string | NoInfer<(...inputs: Args) => string>;
   /** Instructions shared by calls to this agent. */
   readonly systemPrompt: string;
   /** Builds the task message from resolved arguments. */

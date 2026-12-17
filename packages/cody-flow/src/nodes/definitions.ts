@@ -144,6 +144,11 @@ export class Agent<Args extends Value[], S extends TSchema>
   ): Promise<AsValue<Static<S>>> {
     const { store, signal, mux } = context;
     signal.throwIfAborted();
+    const { cwd: directory } = this.options;
+    const requested =
+      typeof directory === "function" ? directory(...inputs) : directory;
+    const cwd =
+      requested === undefined ? context.cwd : resolve(context.cwd, requested);
     await store.writeInput({
       ...(this.model === undefined ? {} : { model: this.model }),
       systemPrompt: this.options.systemPrompt,
@@ -157,7 +162,7 @@ export class Agent<Args extends Value[], S extends TSchema>
         fileURLToPath(new URL("../../../../bin/cody", import.meta.url)),
         ...inheritedExtensionArgs(process.argv.slice(2)),
       ],
-      cwd: context.cwd,
+      cwd,
       env: { CODY_FLOW_NODE_DIR: store.path },
     });
     try {
