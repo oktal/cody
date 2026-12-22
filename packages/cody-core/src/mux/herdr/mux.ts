@@ -93,6 +93,11 @@ export class HerdrMux implements Mux {
   declare readonly show?: NonNullable<Mux["show"]>;
   /** Native JSON command executor. */
   private readonly run: CommandRunner;
+  /**
+   * The desktop space each group was first shown in, by group key.
+   * A group's sessions stay together there even after the user switches to another space.
+   */
+  private readonly groupSpaces = new Map<string, string>();
 
   constructor(options: HerdrMuxOptions) {
     this.run = options.command ?? execute;
@@ -102,7 +107,9 @@ export class HerdrMux implements Mux {
           throw new MuxPresentationUnavailableError(
             "A local Herdr session ID is required",
           );
-        const space = await new AppStatus().execute(this.run);
+        const space =
+          (group && this.groupSpaces.get(group.key)) ??
+          (await new AppStatus().execute(this.run));
         const destination = new HerdrGroup(
           this.run,
           space,
@@ -111,6 +118,7 @@ export class HerdrMux implements Mux {
           options.hcExecutable,
         );
         await destination.show(session, title);
+        if (group) this.groupSpaces.set(group.key, space);
       };
   }
 
