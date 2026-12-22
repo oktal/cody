@@ -15,12 +15,16 @@ test("real extension registers query-only tool and marks unsuccessful SDK resear
     join(tmpdir(), "cody-web-search-extension-"),
   );
   t.after(() => rm(configRoot, { recursive: true, force: true }));
-  const oldRoot = process.env.XDG_CONFIG_HOME;
+  // Linux resolves configuration from XDG_CONFIG_HOME, macOS from HOME.
+  const { HOME: oldHome, XDG_CONFIG_HOME: oldRoot } = process.env;
+  process.env.HOME = configRoot;
   process.env.XDG_CONFIG_HOME = configRoot;
   let extension;
   try {
     extension = (await import("../src/extension.ts")).default;
   } finally {
+    if (oldHome === undefined) delete process.env.HOME;
+    else process.env.HOME = oldHome;
     if (oldRoot === undefined) delete process.env.XDG_CONFIG_HOME;
     else process.env.XDG_CONFIG_HOME = oldRoot;
   }

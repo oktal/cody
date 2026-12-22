@@ -1,19 +1,115 @@
-import { defineTool } from "@earendil-works/pi-coding-agent";
+import {
+  defineTool,
+  type ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { Text } from "@earendil-works/pi-tui";
 import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
+import type { Value } from "#dsl/types";
 import { graphNodes } from "#graph/traversal";
 import { WorkflowEngine } from "#runtime/engine";
+import type { Workflow } from "#runtime/types";
 import { ReviewController } from "#ui/controller/review";
 import { openWorkflowView } from "#ui/view/main";
 import { highlightedSource } from "#ui/view/code";
 
-/** Creates the workflow drafting tool with evaluation trust scoped to a Cody session. */
-export function createWorkflow() {
+/** The optional positional arguments the agent chose for a workflow's builder. */
+const inputsSchema = Type.Optional(
+  Type.Array(
+    Type.Union([Type.String(), Type.Number(), Type.Boolean(), Type.Null()]),
+    {
+      description:
+        "Concrete arguments in builder parameter order; omitted for zero arguments.",
+    },
+  ),
+);
+
+/**
+ * Creates the tools that review and run workflows, one for inline source and one for
+ * saved workflows. Both share a single evaluation trust prompt per Cody session.
+ *
+ * @decision Saved workflows open through a separate `open_workflow` tool (2026-12-18)
+ *
+ * In the context of reviewing saved files exactly as written,
+ * facing the cost and transcription risk of the agent re-typing large sources,
+ * we decided for an `open_workflow { name, inputs }` tool that loads the file by name and shares review and trust with `create_workflow`
+ * and against adding a `name` option to `create_workflow` and pasting the source,
+ * to achieve a schema that cannot carry source and an unchanged `create_workflow`,
+ * accepting one more tool in the agent's prompt.
+ */
+export function createWorkflowTools() {
   const authoringApi = fileURLToPath(import.meta.resolve("#dsl/index"));
   let trustedSession: string | undefined;
-  return defineTool({
+
+  /** Builds a loaded workflow with the inputs, shows its review and runs it if approved. */
+  async function review(
+    ctx: ExtensionContext,
+    load: (engine: WorkflowEngine) => Promise<Workflow<Value[], Value>>,
+    inputs: Value[],
+    signal: AbortSignal | undefined,
+  ) {
+    if (ctx.mode !== "tui")
+      throw new Error("Workflow review requires interactive Cody");
+    signal?.throwIfAborted();
+    const sessionId = ctx.sessionManager.getSessionId();
+    if (trustedSession !== sessionId) {
+      const allowed = await ctx.ui.confirm(
+        "Trust workflow code for this session?",
+        "To draw the graph, Cody evaluates TypeScript modules and builders with your account’s permissions. This is not sandboxed. This allows preview only. Running the workflow requires separate approval.",
+        signal ? { signal } : {},
+      );
+      signal?.throwIfAborted();
+      if (!allowed)
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: "Source evaluation declined. No draft was built.",
+            },
+          ],
+          details: {},
+          terminate: true,
+        };
+      trustedSession = sessionId;
+    }
+    await using engine = new WorkflowEngine({
+      projectRoot: ctx.cwd,
+      storage: new MemoryStorage(),
+    });
+    const workflow = await load(engine);
+    signal?.throwIfAborted();
+    const plan = workflow.build(...inputs);
+    const nodeCount = graphNodes(plan.graph).length;
+    const controller = new ReviewController(engine);
+    controller.review(plan);
+    const decision = await openWorkflowView(ctx, plan);
+    signal?.throwIfAborted();
+    if (decision === "approve") {
+      const result = await controller.approve(plan, signal ? { signal } : {});
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: `Workflow completed. Result: ${JSON.stringify(result)}`,
+          },
+        ],
+        details: { nodeCount, result },
+      };
+    }
+    controller.invalidate();
+    return {
+      content: [
+        {
+          type: "text" as const,
+          text: `Review closed. The draft has ${nodeCount} nodes. No workflow run was started.`,
+        },
+      ],
+      details: { nodeCount },
+    };
+  }
+
+  const createWorkflow = defineTool({
     name: "create_workflow",
     label: "Create workflow",
     description:
@@ -41,82 +137,38 @@ export function createWorkflow() {
           description:
             "Complete TypeScript source, default-exporting a workflow from cody-flow. No Markdown fences.",
         }),
-        inputs: Type.Optional(
-          Type.Array(
-            Type.Union([
-              Type.String(),
-              Type.Number(),
-              Type.Boolean(),
-              Type.Null(),
-            ]),
-            {
-              description:
-                "Concrete arguments in builder parameter order; omitted for zero arguments.",
-            },
-          ),
-        ),
+        inputs: inputsSchema,
       },
       { additionalProperties: false },
     ),
-    async execute(_id, { source, inputs = [] }, signal, _update, ctx) {
-      if (ctx.mode !== "tui")
-        throw new Error("Workflow review requires interactive Cody");
-      signal?.throwIfAborted();
-      const sessionId = ctx.sessionManager.getSessionId();
-      if (trustedSession !== sessionId) {
-        const allowed = await ctx.ui.confirm(
-          "Trust generated workflow code for this session?",
-          "To draw the graph, Cody evaluates TypeScript modules and builders with your account’s permissions. This is not sandboxed. This allows preview only. Running the workflow requires separate approval.",
-          signal ? { signal } : {},
-        );
-        signal?.throwIfAborted();
-        if (!allowed)
-          return {
-            content: [
-              {
-                type: "text",
-                text: "Source evaluation declined. No draft was built.",
-              },
-            ],
-            details: {},
-            terminate: true,
-          };
-        trustedSession = sessionId;
-      }
-      await using engine = new WorkflowEngine({
-        projectRoot: ctx.cwd,
-        storage: new MemoryStorage(),
-      });
-      const workflow = await engine.load({ source });
-      signal?.throwIfAborted();
-      const plan = workflow.build(...inputs);
-      const nodeCount = graphNodes(plan.graph).length;
-      const review = new ReviewController(engine);
-      review.review(plan);
-      const decision = await openWorkflowView(ctx, plan);
-      signal?.throwIfAborted();
-      if (decision === "approve") {
-        const result = await review.approve(plan, signal ? { signal } : {});
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Workflow completed. Result: ${JSON.stringify(result)}`,
-            },
-          ],
-          details: { nodeCount, result },
-        };
-      }
-      review.invalidate();
-      return {
-        content: [
-          {
-            type: "text",
-            text: `Review closed. The draft has ${nodeCount} nodes. No workflow run was started.`,
-          },
-        ],
-        details: { nodeCount },
-      };
-    },
+    execute: (_id, { source, inputs = [] }, signal, _update, ctx) =>
+      review(ctx, (engine) => engine.load({ source }), inputs, signal),
   });
+
+  const openWorkflow = defineTool({
+    name: "open_workflow",
+    label: "Open workflow",
+    description:
+      "Load a saved workflow by name, build it with the given inputs and show its Code and Graph for review. Run it only if the user approves the displayed plan.",
+    promptSnippet: "Review and run a saved workflow by name",
+    promptGuidelines: [
+      "Use open_workflow for saved workflows, such as those requested with /workflow. Read the workflow file to learn its builder parameters, then pass its name and concrete inputs in parameter order. Omit inputs for a zero-argument builder. Never pass or rewrite the workflow's source.",
+      "Report open_workflow results as you would for create_workflow.",
+    ],
+    executionMode: "sequential",
+    parameters: Type.Object(
+      {
+        name: Type.String({
+          minLength: 1,
+          description: "Saved workflow filename without .ts.",
+        }),
+        inputs: inputsSchema,
+      },
+      { additionalProperties: false },
+    ),
+    execute: (_id, { name, inputs = [] }, signal, _update, ctx) =>
+      review(ctx, (engine) => engine.load({ name }), inputs, signal),
+  });
+
+  return [createWorkflow, openWorkflow] as const;
 }

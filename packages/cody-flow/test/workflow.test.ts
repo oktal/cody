@@ -3,13 +3,20 @@ import { MemoryStorage } from "@earendil-works/pi-durable";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { prepare, WorkflowEngine, type RunEvent } from "cody-flow/runtime";
+import {
+  prepare,
+  WorkflowEngine,
+  WorkflowRepository,
+  type RunEvent,
+} from "cody-flow/runtime";
 
 test("agent output is a typed dependency; planning never renders the prompt", async () => {
   await using engine = new WorkflowEngine({
     projectRoot: fileURLToPath(new URL("../", import.meta.url)),
     storage: new MemoryStorage(),
-    workflowDirectories: ["test/fixtures"],
+    repository: new WorkflowRepository([
+      fileURLToPath(new URL("fixtures", import.meta.url)),
+    ]),
   });
   const workflow = await engine.load({ name: "review" });
   const { graph } = workflow.build(["change"]);
@@ -30,7 +37,9 @@ test(
     await using engine = new WorkflowEngine({
       projectRoot: fileURLToPath(new URL("../", import.meta.url)),
       storage,
-      workflowDirectories: ["test/fixtures"],
+      repository: new WorkflowRepository([
+        fileURLToPath(new URL("fixtures", import.meta.url)),
+      ]),
     });
 
     const workflow = await engine.load({ name: "greeting" });

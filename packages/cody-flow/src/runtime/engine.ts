@@ -5,20 +5,20 @@ import {
   Harness,
   type Storage,
 } from "@earendil-works/pi-durable";
-import { readFile } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
-import envPaths from "env-paths";
+import { isAbsolute, join } from "node:path";
 import { createJiti } from "jiti";
 import * as typebox from "typebox";
 import { HerdrMux } from "cody-core";
 import * as codyFlow from "#dsl/index";
 import type { Value } from "#dsl/types";
+import type { WorkflowModule } from "#graph/types";
 import { runBuild, validateValue } from "#graph/build";
 import type { ExecutionContext } from "#nodes/types";
 import type { PhysicalPlan } from "./prepare.ts";
 import type { RunOptions, Workflow } from "./types.ts";
 import { DurableRun } from "./durable.ts";
 import { Execution } from "./execution.ts";
+import { WorkflowRepository } from "./repository.ts";
 
 /** The project whose workflows the engine loads. */
 export interface WorkflowEngineOptions {
@@ -29,10 +29,10 @@ export interface WorkflowEngineOptions {
   /** The durable store owned and closed by this engine. */
   readonly storage: Storage;
   /**
-   * Additional workflow directories, searched in order before project and global directories.
-   * Relative paths resolve from the project directory.
+   * Where saved workflows are loaded from by name.
+   * When unspecified, the project's standard folders are used.
    */
-  readonly workflowDirectories?: readonly string[];
+  readonly repository?: WorkflowRepository;
 }
 
 /**
@@ -42,8 +42,7 @@ export interface WorkflowEngineOptions {
 export type WorkflowSource =
   | {
       /**
-       * The workflow filename without its .ts extension.
-       * Project workflows take precedence over global workflows.
+       * A workflow name listed by the engine's workflow repository.
        * Paths and subdirectories are not supported.
        */
       readonly name: string;
@@ -64,8 +63,8 @@ export type WorkflowSource =
 export class WorkflowEngine implements AsyncDisposable {
   private readonly projectRoot: string;
   private readonly mux: ExecutionContext["mux"];
-  /** Additional directories searched for named workflows, in precedence order. */
-  private readonly workflowDirectories: readonly string[];
+  /** Where saved workflows are loaded from by name. */
+  private readonly repository: WorkflowRepository;
   /** The durable store owned by this engine. */
   private readonly storage: Storage;
   /** The shared completion of storage cleanup. */
@@ -83,9 +82,8 @@ export class WorkflowEngine implements AsyncDisposable {
     this.mux =
       options.mux ?? new HerdrMux({ headless: !process.env.HC_TERMINAL_ID });
     this.storage = options.storage;
-    this.workflowDirectories = (options.workflowDirectories ?? []).map(
-      (directory) => resolve(this.projectRoot, directory),
-    );
+    this.repository =
+      options.repository ?? WorkflowRepository.forProject(this.projectRoot);
   }
 
   /**
@@ -159,36 +157,16 @@ export class WorkflowEngine implements AsyncDisposable {
    * Imported dependencies retain their normal caching behavior.
    */
   async load(input: WorkflowSource): Promise<Workflow<Value[], Value>> {
-    let source: string;
-    let filename = join(this.projectRoot, "__cody_inline_workflow__.ts");
+    let module: WorkflowModule;
     if (input.name !== undefined) {
-      const paths = [
-        ...this.workflowDirectories,
-        join(this.projectRoot, ".cody", "workflows"),
-        join(envPaths("cody", { suffix: "" }).config, "workflows"),
-      ].map((directory) => join(directory, `${input.name}.ts`));
-      let loaded: string | undefined;
-      let failure: unknown;
-      for (const path of paths) {
-        try {
-          loaded = await readFile(path, "utf8");
-          filename = path;
-          break;
-        } catch (error) {
-          failure = error;
-          if (
-            !(error instanceof Error) ||
-            !("code" in error) ||
-            error.code !== "ENOENT"
-          ) {
-            break;
-          }
-        }
-      }
-      if (loaded === undefined) throw failure;
-      source = loaded;
+      const saved = await this.repository.read(input.name);
+      if (!saved) throw new Error(`No saved workflow named "${input.name}"`);
+      module = saved;
     } else {
-      source = input.source;
+      module = {
+        source: input.source,
+        filename: join(this.projectRoot, "__cody_inline_workflow__.ts"),
+      };
     }
 
     const jiti = createJiti(import.meta.url, {
@@ -198,8 +176,8 @@ export class WorkflowEngine implements AsyncDisposable {
       interopDefault: false,
       virtualModules: { "cody-flow": codyFlow, typebox },
     });
-    const namespace = (await jiti.evalModule(source, {
-      filename,
+    const namespace = (await jiti.evalModule(module.source, {
+      filename: module.filename,
       async: true,
       forceTranspile: true,
     })) as { default?: unknown } | null | undefined;
@@ -215,7 +193,7 @@ export class WorkflowEngine implements AsyncDisposable {
       throw new TypeError("Workflow source must default-export a workflow");
     }
     const { name, builder } = spec;
-    const module = Object.freeze({ source, filename });
+    Object.freeze(module);
     return Object.freeze({
       name,
       build(...args: Value[]) {

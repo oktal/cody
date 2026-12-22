@@ -16,6 +16,9 @@
   "engines": {
     "node": ">=22.19.0"
   },
+  "dependencies": {
+    "env-paths": "4.0.0"
+  },
   "peerDependencies": {
     "@earendil-works/pi-agent-core": "^1.11.0",
     "@earendil-works/pi-ai": "^1.11.0",
