@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import test from "node:test";
 import { workflow } from "cody-flow";
-import { prepare, WorkflowEngine } from "cody-flow/runtime";
+import { prepare, WorkflowEngine, WorkflowRepository } from "cody-flow/runtime";
 
 test("workflow returns a frozen declaration with the original builder", () => {
   const builder = (n: number) => n * 2;
@@ -16,7 +16,7 @@ test("load recognizes the same authoring API in named and inline source", async 
   const projectRoot = import.meta.dirname;
   await using engine = new WorkflowEngine({
     projectRoot,
-    workflowDirectories: ["fixtures"],
+    repository: new WorkflowRepository([join(projectRoot, "fixtures")]),
     storage: new MemoryStorage(),
   });
   const named = await engine.load({ name: "greeting" });

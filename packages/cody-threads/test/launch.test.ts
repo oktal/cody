@@ -132,6 +132,7 @@ for (const context of ["full", "summary"] as const)
             ...process.env,
             TERM: "xterm-256color",
             PI_CODING_AGENT_DIR: join(root, "pi"),
+            HOME: root,
             XDG_CONFIG_HOME: join(root, "xdg"),
             PI_SKIP_VERSION_CHECK: "1",
           },
