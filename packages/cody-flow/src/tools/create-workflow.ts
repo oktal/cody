@@ -31,12 +31,12 @@ const inputsSchema = Type.Optional(
  *
  * @decision Saved workflows open through a separate `open_workflow` tool (2026-12-18)
  *
- * In the context of reviewing saved files exactly as written,
+ * In the context of running saved files as written, or with small changes for one run,
  * facing the cost and transcription risk of the agent re-typing large sources,
- * we decided for an `open_workflow { name, inputs }` tool that loads the file by name and shares review and trust with `create_workflow`
- * and against adding a `name` option to `create_workflow` and pasting the source,
- * to achieve a schema that cannot carry source and an unchanged `create_workflow`,
- * accepting one more tool in the agent's prompt.
+ * we decided for an `open_workflow { name, inputs, patches }` tool that loads the file by name, applies exact text replacements in memory and shares review and trust with `create_workflow`
+ * and against adding a `name` option to `create_workflow`, pasting the source and a workflow parameter for every variation,
+ * to achieve changes the user can review as a diff while the rest of the file stays as saved,
+ * accepting one more tool in the agent's prompt and patched code that is not type-checked before it runs.
  */
 export function createWorkflowTools() {
   const authoringApi = fileURLToPath(import.meta.resolve("#dsl/index"));
@@ -152,7 +152,8 @@ export function createWorkflowTools() {
       "Load a saved workflow by name, build it with the given inputs and show its Code and Graph for review. Run it only if the user approves the displayed plan.",
     promptSnippet: "Review and run a saved workflow by name",
     promptGuidelines: [
-      "Use open_workflow for saved workflows, such as those requested with /workflow. Read the workflow file to learn its builder parameters, then pass its name and concrete inputs in parameter order. Omit inputs for a zero-argument builder. Never pass or rewrite the workflow's source.",
+      "Use open_workflow for saved workflows, such as those requested with /workflow. Read the workflow file to learn its builder parameters, then pass its name and concrete inputs in parameter order. Omit inputs for a zero-argument builder.",
+      "When the user asks for a change to a saved workflow that no input covers, such as skipping a step, pass open_workflow the smallest patches that achieve it. If a removed step's result is used elsewhere, replace it with a literal value of the same shape, built from the user's request. Patches apply to this run only; never edit the workflow file.",
       "Report open_workflow results as you would for create_workflow.",
     ],
     executionMode: "sequential",
@@ -163,11 +164,30 @@ export function createWorkflowTools() {
           description: "Saved workflow filename without .ts.",
         }),
         inputs: inputsSchema,
+        patches: Type.Optional(
+          Type.Array(
+            Type.Object(
+              {
+                oldText: Type.String({
+                  minLength: 1,
+                  description:
+                    "Exact text that occurs once in the saved source.",
+                }),
+                newText: Type.String({ description: "Replacement text." }),
+              },
+              { additionalProperties: false },
+            ),
+            {
+              description:
+                "Changes applied in order, for this run only. The saved file is not modified.",
+            },
+          ),
+        ),
       },
       { additionalProperties: false },
     ),
-    execute: (_id, { name, inputs = [] }, signal, _update, ctx) =>
-      review(ctx, (engine) => engine.load({ name }), inputs, signal),
+    execute: (_id, { name, inputs = [], patches = [] }, signal, _update, ctx) =>
+      review(ctx, (engine) => engine.load({ name, patches }), inputs, signal),
   });
 
   return [createWorkflow, openWorkflow] as const;

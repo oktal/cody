@@ -35,6 +35,14 @@ export interface WorkflowEngineOptions {
   readonly repository?: WorkflowRepository;
 }
 
+/** An exact text replacement applied to a workflow's source before it is loaded. */
+export interface SourcePatch {
+  /** Text that occurs exactly once in the source. */
+  readonly oldText: string;
+  /** The text that takes its place. */
+  readonly newText: string;
+}
+
 /**
  * The source of a workflow to load.
  * Exactly one of a saved filename or inline source is supplied.
@@ -46,6 +54,8 @@ export type WorkflowSource =
        * Paths and subdirectories are not supported.
        */
       readonly name: string;
+      /** Replacements applied in memory; the saved file is unchanged. */
+      readonly patches?: readonly SourcePatch[];
       /** Inline source cannot accompany a saved filename. */
       readonly source?: never;
     }
@@ -55,6 +65,18 @@ export type WorkflowSource =
       /** A saved filename cannot accompany inline source. */
       readonly name?: never;
     };
+
+/** Applies patches in order, each to the result of the previous one. */
+function applyPatches(source: string, patches: readonly SourcePatch[]): string {
+  return patches.reduce((current, { oldText, newText }, index) => {
+    const matches = current.split(oldText).length - 1;
+    if (matches !== 1)
+      throw new Error(
+        `Patch ${index + 1} must match the workflow source exactly once, but matched ${matches} times`,
+      );
+    return current.replace(oldText, () => newText);
+  }, source);
+}
 
 /**
  * Coordinates workflow execution, running task calls as their inputs become
@@ -161,7 +183,13 @@ export class WorkflowEngine implements AsyncDisposable {
     if (input.name !== undefined) {
       const saved = await this.repository.read(input.name);
       if (!saved) throw new Error(`No saved workflow named "${input.name}"`);
-      module = saved;
+      module = input.patches?.length
+        ? {
+            ...saved,
+            source: applyPatches(saved.source, input.patches),
+            original: saved.source,
+          }
+        : saved;
     } else {
       module = {
         source: input.source,

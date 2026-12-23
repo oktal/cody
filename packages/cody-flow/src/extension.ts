@@ -39,7 +39,7 @@ export default async function flowExtension(pi: ExtensionAPI): Promise<void> {
         return;
       }
       pi.sendUserMessage(
-        `Run the saved workflow "${entry.name}" (${entry.filename}). Read that file to learn its builder parameters, derive concrete inputs from my request, and call open_workflow with name "${entry.name}" and those inputs. If a required input isn't clear from my request, ask me instead of guessing.\n\nMy request:\n${request || "(none given)"}`,
+        `Run the saved workflow "${entry.name}" (${entry.filename}). Read that file to learn its builder parameters, derive concrete inputs from my request, and call open_workflow with name "${entry.name}" and those inputs. If I ask for a change that no input covers, pass it as patches. If a required input isn't clear from my request, ask me instead of guessing.\n\nMy request:\n${request || "(none given)"}`,
         { deliverAs: "followUp" },
       );
     },
