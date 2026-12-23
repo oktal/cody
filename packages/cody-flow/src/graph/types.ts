@@ -103,6 +103,8 @@ export interface WorkflowModule {
   readonly source: string;
   /** The real or synthetic filename used to resolve imports. */
   readonly filename: string;
+  /** The saved source before patches; absent when the source is unpatched. */
+  readonly original?: string;
 }
 
 /** A task definition associated with its identifier in a plan. */

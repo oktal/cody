@@ -17,7 +17,9 @@ type ReviewDecision = "approve" | "dismiss";
 
 /** A workflow review with persistent Code and Graph tabs. */
 export class MainView implements Component {
-  private tab: "code" | "graph" = "graph";
+  private tab: "code" | "graph";
+  /** The navigation keys shown for each tab. */
+  private readonly hints: { readonly code: string; readonly graph: string };
   private readonly code: CodeView;
   private readonly graph: GraphView;
   private readonly name: string;
@@ -33,7 +35,16 @@ export class MainView implements Component {
     redraw: () => void,
     finish: (decision: ReviewDecision) => void,
   ) {
-    this.code = new CodeView(plan.module.source);
+    const patched = plan.module.original !== undefined;
+    // Patched workflows open on their changes, which the graph may not reveal.
+    this.tab = patched ? "code" : "graph";
+    this.hints = {
+      code: patched
+        ? "hjkl/←↓↑→ scroll · n/p next/previous patch"
+        : "hjkl/←↓↑→ scroll",
+      graph: "hjkl/←↓↑→ select",
+    };
+    this.code = new CodeView(plan.module, theme);
     this.graph = new GraphView(plan.graph);
     this.name = replaceControlCharacters(plan.name);
     this.theme = theme;
@@ -51,6 +62,8 @@ export class MainView implements Component {
     if (matchesKey(data, "a")) return this.finish("approve");
     if (matchesKey(data, "tab") || matchesKey(data, "shift+tab"))
       this.tab = this.tab === "code" ? "graph" : "code";
+    else if (this.tab === "code" && matchesKey(data, "n")) this.code.jump(1);
+    else if (this.tab === "code" && matchesKey(data, "p")) this.code.jump(-1);
     else {
       const direction = directionForKey(data);
       if (!direction) return;
@@ -90,7 +103,6 @@ export class MainView implements Component {
       this.tab === "code"
         ? this.renderCode(inner, height)
         : this.graph.render(inner, height, this.theme);
-    const hint = this.tab === "code" ? "hjkl/←↓↑→ scroll" : "hjkl/←↓↑→ select";
     const rule = "─".repeat(inner);
     return [
       border(`╭${rule}╮`),
@@ -99,7 +111,7 @@ export class MainView implements Component {
       row(
         this.theme.fg(
           "muted",
-          `a Approve & run · Esc dismiss · Tab switch · ${hint}`,
+          `a Approve & run · Esc dismiss · Tab switch · ${this.hints[this.tab]}`,
         ),
       ),
       border(`╰${rule}╯`),
